@@ -3643,6 +3643,17 @@ async function atiWorkersHandler(request,env){
   const v=await atiVerify(request,env); if(v.res) return v.res;
   return json({ok:true,tukang:await atiUpsertWorkers(env,v.body.tukang)});
 }
+// Tukang dihapus di ATI → hapus salinannya di KENDALI. Bila sudah tercatat di absensi/upah, cukup dinonaktifkan.
+async function atiWorkersDeleteHandler(request,env){
+  const v=await atiVerify(request,env); if(v.res) return v.res;
+  const ati=new Set((Array.isArray(v.body.atiIds)?v.body.atiIds:[]).map(String).filter(Boolean)); const out=[];
+  if(ati.size) for(const r of await allRows(env,"tukang")){
+    if(!r.data.atiId||!ati.has(String(r.data.atiId))) continue;
+    if(await partyInUse(env,"tukang",r.id)){ await upsertRecord(env,"tukang",r.id,{...r.data,status:"NONAKTIF",atiDeleted:true,atiSyncedAt:new Date().toISOString()},ATI_ACTOR); out.push({atiId:r.data.atiId,aksi:"nonaktif"}); }
+    else { await deleteRecord(env,"tukang",r.id,ATI_ACTOR); out.push({atiId:r.data.atiId,aksi:"hapus"}); }
+  }
+  return json({ok:true,hasil:out});
+}
 async function atiAttendanceHandler(request,env){
   const v=await atiVerify(request,env); if(v.res) return v.res; const b=v.body;
   const ati=new Set((b.atiIds||[]).map(String)); const ids=new Set((b.kendaliIds||[]).map(String));
@@ -4354,6 +4365,7 @@ async function handleRequest(request, env) {
     if (path === "/api/daarp/status" && request.method === "POST") return daarpStatusHandler(request,env);
     if (path === "/api/ati/status" && request.method === "POST") return atiStatusHandler(request,env);
     if (path === "/api/ati/tukang" && request.method === "POST") return atiWorkersHandler(request,env);
+    if (path === "/api/ati/tukang/hapus" && request.method === "POST") return atiWorkersDeleteHandler(request,env);
     if (path === "/api/ati/kehadiran" && request.method === "POST") return atiAttendanceHandler(request,env);
     if (path === "/api/ati/ekspor" && request.method === "POST") return atiExportHandler(request,env);
 
