@@ -3018,3 +3018,136 @@ renderView=async function(){
   const meta=TITLES.daarp;$('#pageTitle').textContent=meta[0];$('#pageSubtitle').textContent=meta[1];$('#content').innerHTML='<div class="loading"><div class="spinner"></div>Memuat…</div>';
   try{await renderDaarp();}catch(err){$('#content').innerHTML=`<div class="card"><div class="card-body"><b>Terjadi kendala</b><p class="muted">${esc(err.message)}</p></div></div>`;}
 };
+
+/* ========================================================================== */
+/* NARA SYSTEM V3.4.53 — ARSIP DOKUMEN PER FOLDER + RIWAYAT VERSI             */
+/* Dokumen tiap proyek dikelompokkan per folder (Kontrak/SPK, Adendum,        */
+/* RAB Kontrak, RAB Adendum, …). Setiap pembaruan menyimpan versi lama        */
+/* (tidak ada yang hilang) dan versi terbaru selalu ditandai.                 */
+/* ========================================================================== */
+Object.assign(DOC_LABEL,{CONTRACT:'Kontrak / SPK',CCO_ADDENDUM:'Adendum',RAB_BASELINE:'RAB Kontrak',CCO_RAB:'RAB Adendum',PO_SPK:'SPK / PO Vendor',OTHER:'Lainnya'});
+const DOC_FOLDER_UTAMA=['CONTRACT','CCO_ADDENDUM','RAB_BASELINE','CCO_RAB','RAB_HPP','TIME_SCHEDULE','DED_FINAL','PO_SPK'];
+const DOC_FOLDER_ICON={CONTRACT:'📜',CCO_ADDENDUM:'📝',RAB_BASELINE:'📊',CCO_RAB:'📈',RAB_HPP:'🔒',TIME_SCHEDULE:'🗓',DED_FINAL:'📐',PO_SPK:'🧾',AS_BUILT:'📐',OPNAME_BA:'📋',PHO_BAST:'🤝',FHO_BAST:'🤝',PAYMENT_PROOF_IN:'💰',PAYMENT_PROOF_OUT:'💸',QC_EVIDENCE:'📷',PROGRESS_REPORT:'📈'};
+const DOC_STATUS_LABEL={DRAF:['Draf','gray'],BERLAKU:['Berlaku','green'],DITANDATANGANI:['Ditandatangani','blue'],TIDAK_BERLAKU:['Tidak berlaku','red']};
+const docStatusPill=s=>{const [l,c]=DOC_STATUS_LABEL[String(s||'BERLAKU').toUpperCase()]||DOC_STATUS_LABEL.BERLAKU;return `<span class="pill ${c}">${l}</span>`;};
+const docUpdated=d=>d.replacedAt||d.uploadedAt||'';
+const docUpdatedBy=d=>d.replacedBy||d.uploadedBy||'';
+(function(){if(document.getElementById('docFolderCss'))return;const st=document.createElement('style');st.id='docFolderCss';st.textContent=`
+.dfol-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px;padding:16px}
+.dfol{display:flex;flex-direction:column;gap:4px;text-align:left;border:1px solid var(--line,#e3e6ea);border-radius:14px;padding:14px;background:var(--card,#fff);cursor:pointer;font:inherit;color:inherit}
+.dfol:hover{border-color:var(--primary,#d35400);box-shadow:0 2px 10px rgba(0,0,0,.06)}
+.dfol.aktif{border-color:var(--primary,#d35400);box-shadow:0 0 0 2px rgba(211,84,0,.15)}
+.dfol.kosong{opacity:.55}
+.dfol .ic{font-size:24px}.dfol b{font-size:14px}.dfol small{color:var(--muted,#6b7280);font-size:12px}
+.ddoc{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;padding:12px 16px;border-top:1px solid var(--line,#eef0f2);flex-wrap:wrap}
+.ddoc .meta{flex:1 1 320px;min-width:0}.ddoc .meta b{font-size:14px}
+.ddoc .tags{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}
+.ddoc .actions{display:flex;gap:6px;flex-wrap:wrap}
+.dver{border:1px solid var(--line,#e3e6ea);border-radius:10px;padding:10px 12px;margin-bottom:8px}
+.dver.terbaru{border-color:#16a34a;background:rgba(22,163,74,.05)}
+.dproj-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px;padding:16px}`;document.head.appendChild(st);})();
+
+function docHrefVersi(row,v){const h=v==null?null:(row.data.history||[]).find(x=>String(x.version)===String(v));if(h)return h.externalUrl&&!h.objectKey?h.externalUrl:`/api/documents/${encodeURIComponent(row.id)}/file?v=${encodeURIComponent(h.version)}`;const d=row.data;return d.externalUrl&&!d.objectKey?d.externalUrl:`/api/documents/${encodeURIComponent(row.id)}/file`;}
+function openDocHistory(row){
+  const d=row.data;const hist=Array.isArray(d.history)?d.history:[];
+  const item=(x,href,terbaru)=>`<div class="dver ${terbaru?'terbaru':''}"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><b>Versi ${fmtNum(x.version||1,0)} ${terbaru?'<span class="pill green">TERBARU</span>':'<span class="pill gray">versi lama</span>'}</b><a class="btn small ${terbaru?'primary':''}" href="${esc(href)}" target="_blank" rel="noopener">Buka</a></div>
+    <div class="tiny muted">${esc(fmtDate(terbaru?docUpdated(x):x.uploadedAt))}${(terbaru?docUpdatedBy(x):x.uploadedBy)?' · oleh '+esc(terbaru?docUpdatedBy(x):x.uploadedBy):''} · ${esc(x.originalName||(x.externalUrl?'Link':'-'))}</div>
+    ${x.revisionNote?`<div class="tiny" style="margin-top:4px">📝 ${esc(x.revisionNote)}</div>`:''}${!terbaru&&x.supersededAt?`<div class="tiny muted">Digantikan ${esc(fmtDate(x.supersededAt))}${x.supersededBy?' oleh '+esc(x.supersededBy):''}</div>`:''}</div>`;
+  openModal(`Riwayat: ${d.title||d.originalName||'Dokumen'}`,`${docLabel(d.category)} · ${projectName(d.projectId)} · ${hist.length+1} versi tersimpan. Versi lama tidak pernah dihapus saat dokumen diperbarui.`,
+    item(d,docHrefVersi(row),true)+hist.map(h=>item(h,docHrefVersi(row,h.version),false)).join(''),async()=>{});
+  if($('#modalSave'))$('#modalSave').textContent='Tutup';if($('#modalCancel'))$('#modalCancel').classList.add('hidden');
+}
+
+/* mode: 'baru' (dokumen baru) · 'versi' (unggah versi terbaru, versi lama disimpan) · 'info' (ubah judul/folder/status) */
+openDocumentForm=function(row=null,preset={}){
+  const d=row?.data||preset;const mode=row?(preset.mode||'info'):'baru';const isLink=row?Boolean(d.externalUrl&&!d.objectKey):preset.mode==='link';
+  const sumber=mode==='info'?'':`<div class="doc-mode"><label class="doc-mode-opt"><input type="radio" name="src" value="link" ${isLink?'checked':''}><span><b>🔗 Link Google Drive</b><small>File tetap di Drive — tempel link-nya</small></span></label><label class="doc-mode-opt"><input type="radio" name="src" value="file" ${isLink?'':'checked'}><span><b>⬆ Upload file</b><small>Disimpan di server Nara (maks. 25 MB)</small></span></label></div>`;
+  const info=mode==='versi'?'':`<label>Proyek<select name="projectId" required><option value="">Pilih proyek</option>${state.projects.map(p=>`<option value="${esc(p.id)}" ${p.id===(d.projectId||state.selectedProjectId)?'selected':''}>${esc(projectDisplayName(p))}</option>`).join('')}</select></label>
+    <label>Folder<select name="category" required>${docCategoryOptions(d.category||state.docFolder||(state.access?.roleKey==='drafter'?'AS_BUILT':'OTHER'))}</select></label>
+    <label class="span-2">Judul<input name="title" value="${esc(d.title||(d.objectKey?d.originalName:'')||'')}" placeholder="Contoh: Adendum 02 — Pekerjaan Tambah Kurang"></label>`;
+  const html=`${mode==='versi'?`<div class="notice"><b>${esc(d.title||d.originalName||'Dokumen')}</b> — sekarang versi ${fmtNum(d.version||1,0)}. Versi lama tetap tersimpan di Riwayat.</div>`:''}${sumber}
+  <div class="form-grid">${info}
+  ${mode==='info'?'':`<label class="span-2 doc-link-field">Link Google Drive<input name="externalUrl" type="url" inputmode="url" placeholder="https://drive.google.com/…" value="${mode==='versi'?'':esc(d.externalUrl||'')}"><small class="muted" id="docLinkHint">Pastikan sudah di-share ke tim (mis. "Siapa saja yang memiliki link").</small></label>
+  <label class="span-2 doc-file-field">File<input type="file" name="file"></label>`}
+  <label>Status dokumen<select name="docStatus">${Object.entries(DOC_STATUS_LABEL).map(([k,[l]])=>`<option value="${k}" ${k===String(d.docStatus||'BERLAKU').toUpperCase()?'selected':''}>${l}</option>`).join('')}</select></label>
+  ${mode==='versi'?'<label class="span-2">Catatan revisi (apa yang berubah)<textarea name="revisionNote" required placeholder="Contoh: Revisi volume pekerjaan atap sesuai rapat 5 Des"></textarea></label>':`<label class="span-2">Catatan<textarea name="notes">${esc(d.notes||'')}</textarea></label>`}
+  <input type="hidden" name="relatedCollection" value="${esc(d.relatedCollection||'')}"><input type="hidden" name="relatedId" value="${esc(d.relatedId||'')}"></div>`;
+  const judul={baru:'Tambah Dokumen',versi:'Unggah Versi Terbaru',info:'Ubah Info Dokumen'}[mode];
+  openModal(judul,mode==='versi'?'File/link baru menjadi versi TERBARU; versi sebelumnya disimpan di Riwayat.':'Dokumen bisa berupa link Google Drive atau file yang diunggah.',html,async form=>{
+    const g=n=>form.elements[n]?form.elements[n].value:'';
+    if(mode==='info'){await api(`/api/documents/${encodeURIComponent(row.id)}`,{method:'PUT',body:{projectId:g('projectId'),category:g('category'),title:g('title').trim(),notes:g('notes'),docStatus:g('docStatus')}});}
+    else{
+      const src=form.querySelector('input[name="src"]:checked')?.value||'file';
+      const base=mode==='versi'?{docStatus:g('docStatus'),revisionNote:g('revisionNote').trim()}:{projectId:g('projectId'),category:g('category'),title:g('title').trim(),notes:g('notes'),docStatus:g('docStatus'),relatedCollection:g('relatedCollection'),relatedId:g('relatedId')};
+      if(mode==='baru'&&!base.projectId)throw new Error('Pilih proyek.');
+      if(mode==='versi'&&!base.revisionNote)throw new Error('Isi catatan revisi.');
+      if(src==='link'){const url=g('externalUrl').trim();if(!/^https?:\/\//i.test(url))throw new Error('Tempel link lengkap yang diawali https://');
+        if(mode==='versi'&&url===String(d.externalUrl||''))throw new Error('Link sama dengan versi sekarang. Tempel link file versi terbaru.');
+        if(row)await api(`/api/documents/${encodeURIComponent(row.id)}`,{method:'PUT',body:{...base,externalUrl:url}});else await api('/api/documents/link',{method:'POST',body:{...base,url}});}
+      else{const file=form.elements.file.files[0];if(!file)throw new Error('Pilih file yang akan diunggah.');
+        const fd=new FormData();for(const [k,v] of Object.entries(base))fd.append(k,v||(k==='title'?file.name:''));fd.append('file',file);
+        if(row)await api(`/api/documents/${encodeURIComponent(row.id)}`,{method:'PUT',body:fd});else await api('/api/documents',{method:'POST',body:fd});}
+    }
+    toast(mode==='versi'?'Versi terbaru tersimpan. Versi lama ada di Riwayat.':'Dokumen disimpan.');state.cache.clear();await renderView();
+  });
+  const sync=()=>{const m=$('#modalForm input[name="src"]:checked')?.value;$('#modalForm .doc-link-field')?.classList.toggle('hidden',m!=='link');$('#modalForm .doc-file-field')?.classList.toggle('hidden',m==='link');};
+  $$('#modalForm input[name="src"]').forEach(r=>r.onchange=sync);sync();
+  const u=$('#modalForm input[name="externalUrl"]');if(u)u.oninput=()=>{const v=u.value.trim();if(!v)return;const i=docLinkInfo(v);$('#docLinkHint').textContent=/^https?:\/\//i.test(v)?`Terdeteksi: ${i.icon} ${i.label}`:'Link harus diawali https://';};
+};
+
+function docFolderList(rows){
+  const groups={};rows.forEach(x=>{const c=String(x.data.category||'OTHER').toUpperCase();(groups[c]=groups[c]||[]).push(x);});
+  const order=[...DOC_FOLDER_UTAMA,...DOC_CATEGORIES,...Object.keys(groups)].filter((c,i,a)=>a.indexOf(c)===i&&(groups[c]||DOC_FOLDER_UTAMA.includes(c)));
+  return order.map(c=>({key:c,rows:(groups[c]||[]).sort((a,b)=>String(docUpdated(b.data)).localeCompare(String(docUpdated(a.data))))}));
+}
+function docRowHtml(x,i,perms){
+  const d=x.data;const n=(d.history||[]).length;
+  return `<div class="ddoc"><div class="meta"><b>${esc(d.title||d.originalName||'-')}</b>
+    <div class="tags"><span class="pill green">v${fmtNum(d.version||1,0)} · terbaru</span>${docStatusPill(d.docStatus)}${i===0?'<span class="pill orange">Paling baru di folder</span>':''}${docSourceHtml(d)}</div>
+    <div class="tiny muted">Diperbarui ${esc(fmtDate(docUpdated(d)))}${docUpdatedBy(d)?' oleh '+esc(docUpdatedBy(d)):''}${n?` · ${n} versi lama tersimpan`:''}</div>
+    ${d.revisionNote?`<div class="tiny">📝 ${esc(d.revisionNote)}</div>`:''}${d.notes?`<div class="tiny muted">${esc(d.notes)}</div>`:''}</div>
+    <div class="actions"><button class="btn small primary" data-doc-open="${esc(x.id)}">Buka</button><button class="btn small" data-doc-hist="${esc(x.id)}">Riwayat (${n+1})</button>${perms.edit?`<button class="btn small" data-doc-ver="${esc(x.id)}">⬆ Versi baru</button><button class="btn small ghost" data-doc-edit="${esc(x.id)}">Edit info</button>`:''}${perms.del?`<button class="btn small danger" data-doc-delete="${esc(x.id)}">Hapus</button>`:''}</div></div>`;
+}
+function bindDocRows(rows,rerender){
+  const f=id=>rows.find(x=>x.id===id);
+  $$('[data-doc-open]').forEach(b=>b.onclick=()=>docOpen(f(b.dataset.docOpen)));
+  $$('[data-doc-hist]').forEach(b=>b.onclick=()=>openDocHistory(f(b.dataset.docHist)));
+  $$('[data-doc-ver]').forEach(b=>b.onclick=()=>openDocumentForm(f(b.dataset.docVer),{mode:'versi'}));
+  $$('[data-doc-edit]').forEach(b=>b.onclick=()=>openDocumentForm(f(b.dataset.docEdit),{mode:'info'}));
+  $$('[data-doc-delete]').forEach(b=>b.onclick=async()=>{const row=f(b.dataset.docDelete);const n=(row?.data.history||[]).length;const isLink=row?.data.externalUrl&&!row?.data.objectKey;
+    if(await confirmAsk(`Hapus "${row?.data.title||'dokumen'}" beserta ${n+1} versinya dari Nara? ${isLink?'File di Google Drive tidak ikut terhapus.':'File di server ikut terhapus dan tidak bisa dikembalikan.'} Untuk dokumen yang sudah tidak dipakai, lebih aman ubah statusnya menjadi "Tidak berlaku".`)){await api(`/api/documents/${encodeURIComponent(b.dataset.docDelete)}`,{method:'DELETE'});toast('Dokumen dihapus.');state.cache.clear();await rerender();}});
+}
+renderDocuments=async function(){
+  const pid=state.selectedProjectId;const q=pid?`?projectId=${encodeURIComponent(pid)}`:'';const r=await api('/api/documents'+q);const all=r.documents||[];
+  const perms={add:canCollection('project_documents','create'),edit:canCollection('project_documents','update'),del:canCollection('project_documents','delete')};
+  const tombol=perms.add?`<div class="card-actions"><button class="btn primary" id="docAddLink">🔗 Tambah Link Drive</button><button class="btn ghost" id="uploadDoc">⬆ Upload File</button><button class="btn ghost" id="docImport">⇪ Impor dari Google Sheet</button></div>`:'';
+  if(!pid){ // Belum pilih proyek → satu folder per proyek
+    const by={};all.forEach(x=>{const k=String(x.data.projectId||'');(by[k]=by[k]||[]).push(x);});
+    const projs=state.projects.filter(p=>by[p.id]||true);
+    $('#content').innerHTML=`<div class="card"><div class="card-head"><div><h3>Arsip Dokumen</h3><p>Pilih proyek untuk membuka folder dokumennya. ${all.length} dokumen di ${Object.keys(by).length} proyek.</p></div>${tombol}</div>
+      <div class="dproj-grid">${projs.map(p=>{const rs=by[p.id]||[];const last=rs.map(x=>docUpdated(x.data)).sort().pop();return `<button type="button" class="dfol ${rs.length?'':'kosong'}" data-doc-proj="${esc(p.id)}"><span class="ic">🗂</span><b>${esc(projectDisplayName(p))}</b><small>${rs.length} dokumen${last?' · terakhir '+esc(fmtDate(last)):''}</small></button>`;}).join('')||'<div class="empty">Belum ada proyek.</div>'}</div></div>`;
+    $$('[data-doc-proj]').forEach(b=>b.onclick=async()=>{state.selectedProjectId=b.dataset.docProj;state.docFolder='';state.cache.clear();try{$('#globalProjectFilter').value=state.selectedProjectId;}catch(_){}await renderView();});
+  }else{
+    const rows=all.filter(x=>String(x.data.projectId)===String(pid));const folders=docFolderList(rows);
+    if(state.docFolderProject!==pid){state.docFolderProject=pid;state.docFolder='';}
+    const buka=state.docFolder&&folders.find(f=>f.key===state.docFolder);
+    const have=new Set(rows.map(x=>String(x.data.category||'').toUpperCase()));const inti=['CONTRACT','RAB_BASELINE','DED_FINAL','TIME_SCHEDULE'];const miss=inti.filter(c=>!have.has(c));
+    const core=`<div class="notice ${miss.length?'orange':'green'} doc-core"><b>Dokumen inti ${miss.length?`— kurang ${miss.length}`:'— lengkap ✓'}</b><div class="doc-core-list">${inti.map(c=>`<span class="pill ${have.has(c)?'green':'gray'}">${have.has(c)?'✓':'✗'} ${esc(docLabel(c))}</span>`).join('')}</div></div>`;
+    const grid=`<div class="dfol-grid">${folders.map(f=>{const last=f.rows[0]?docUpdated(f.rows[0].data):'';return `<button type="button" class="dfol ${f.rows.length?'':'kosong'} ${buka&&buka.key===f.key?'aktif':''}" data-doc-folder="${esc(f.key)}"><span class="ic">${DOC_FOLDER_ICON[f.key]||'📁'}</span><b>${esc(docLabel(f.key))}</b><small>${f.rows.length} dokumen${last?' · update '+esc(fmtDate(last)):''}</small></button>`;}).join('')}</div>`;
+    const isi=buka?`<div class="card" id="docFolderCard"><div class="card-head"><div><h3>${DOC_FOLDER_ICON[buka.key]||'📁'} ${esc(docLabel(buka.key))}</h3><p>${buka.rows.length} dokumen · urut dari yang paling baru diperbarui. Klik "Riwayat" untuk melihat semua versi.</p></div>${perms.add?`<div class="card-actions"><button class="btn primary small" id="docAddHere">+ Tambah ke folder ini</button></div>`:''}</div>${buka.rows.map((x,i)=>docRowHtml(x,i,perms)).join('')||'<div class="empty" style="padding:16px">Folder ini masih kosong.</div>'}</div>`:'<div class="notice">Klik salah satu folder untuk melihat dokumennya.</div>';
+    $('#content').innerHTML=`${core}<div class="card"><div class="card-head"><div><h3>Arsip Dokumen — ${esc(projectName(pid))}</h3><p>${rows.length} dokumen dalam ${folders.filter(f=>f.rows.length).length} folder. Setiap pembaruan menyimpan versi lama.</p></div>${tombol}</div>${grid}</div>${isi}`;
+    $$('[data-doc-folder]').forEach(b=>b.onclick=async()=>{state.docFolder=state.docFolder===b.dataset.docFolder?'':b.dataset.docFolder;await renderDocuments();$('#docFolderCard')?.scrollIntoView({behavior:'smooth',block:'start'});});
+    if($('#docAddHere'))$('#docAddHere').onclick=()=>openDocumentForm(null,{projectId:pid,category:buka.key,mode:'link'});
+    bindDocRows(rows,renderDocuments);
+  }
+  if($('#docAddLink'))$('#docAddLink').onclick=()=>openDocumentForm(null,{projectId:pid,category:state.docFolder||'',mode:'link'});
+  if($('#uploadDoc'))$('#uploadDoc').onclick=()=>openDocumentForm(null,{projectId:pid,category:state.docFolder||''});
+  if($('#docImport'))$('#docImport').onclick=openDocLinkImport;
+};
+/* Tab Dokumen di halaman proyek: folder yang sama, versi terbaru ditandai. */
+pdDokumen=async function(proj){
+  const r=await api(`/api/documents?projectId=${encodeURIComponent(proj.id)}`);const rows=r.documents||[];state.pdDocs=rows;
+  const folders=docFolderList(rows).filter(f=>f.rows.length);
+  const add=canCollection('project_documents','create')?'<button class="btn primary small" id="pdAddLink" type="button">🔗 Tambah Link Drive</button>':'';
+  return `<div class="card"><div class="card-head"><div><h3>Dokumen Proyek</h3><p>${rows.length} dokumen dalam ${folders.length} folder.</p></div><div class="card-actions">${add}${pdMore('documents','Buka Arsip Dokumen')}</div></div><div class="card-body pd-docs">${folders.map(f=>`<div class="pd-doc-group"><h4>${DOC_FOLDER_ICON[f.key]||'📁'} ${esc(docLabel(f.key))} <span class="muted">(${f.rows.length})</span></h4>${f.rows.map(x=>`<button type="button" class="pd-doc" data-pd-doc="${esc(x.id)}"><span class="pd-doc-title">${esc(x.data.title||x.data.originalName||'-')} <span class="pill green">v${fmtNum(x.data.version||1,0)}</span></span><span class="tiny muted">${esc(fmtDate(docUpdated(x.data)))}</span></button>`).join('')}</div>`).join('')||'<div class="empty">Belum ada dokumen untuk proyek ini.</div>'}</div></div>`;
+};
