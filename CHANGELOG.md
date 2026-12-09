@@ -1,3 +1,12 @@
+## V3.4.53 — Arsip Dokumen per folder + riwayat versi
+
+- Menu **Dokumen** kini berbentuk arsip: pilih proyek → folder per jenis dokumen (Kontrak / SPK, Adendum, RAB Kontrak, RAB Adendum, RAB HPP, Time Schedule, DED, SPK / PO Vendor, dst.). Folder utama selalu tampil walau masih kosong.
+- **Versi baru tanpa kehilangan versi lama**: tombol "⬆ Versi baru" (file atau link Drive) wajib disertai catatan revisi; versi sebelumnya disimpan di `history` dokumen dan tetap bisa dibuka lewat "Riwayat" (`GET /api/documents/:id/file?v=N`). Sebelumnya file lama di R2 dihapus saat diganti.
+- Setiap dokumen menampilkan **v-terbaru**, tanggal & pengunggah terakhir, catatan revisi, dan **status dokumen** (Draf / Berlaku / Ditandatangani / Tidak berlaku). Dokumen yang paling baru diperbarui di tiap folder ditandai.
+- "Edit info" hanya mengubah judul/folder/status/catatan (tidak menambah versi). Riwayat & nomor versi tidak bisa ditimpa dari klien.
+- Menghapus dokumen menghapus semua versinya (dengan peringatan; disarankan ubah status menjadi "Tidak berlaku").
+- Label kategori: CONTRACT → "Kontrak / SPK", RAB_BASELINE → "RAB Kontrak", CCO_ADDENDUM → "Adendum", CCO_RAB → "RAB Adendum" (kode kategori tidak berubah, data lama tetap terbaca).
+
 ## V3.4.40 — Login dari Sipatuo (portal grup)
 
 - Karyawan yang sudah login di **Sipatuo** (portal grup) bisa langsung masuk ke Nara System lewat tombol **Masuk ke Natara Konstruksi**, tanpa mengetik password lagi.
