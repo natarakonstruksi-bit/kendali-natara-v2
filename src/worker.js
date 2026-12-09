@@ -29,7 +29,7 @@ async function verifikasiTiketSipatuo(token, secret, kodeUnit, { toleransiDetik 
 }
 // ---- SIPATUO-SSO-VERIFY:END ----
 
-const APP_VERSION = "APP-V3.4.52";
+const APP_VERSION = "APP-V3.4.53";
 const SERVICE_NAME = "Nara System";
 const SESSION_COOKIE = "kendali_session";
 const SESSION_TTL_SEC = 12 * 60 * 60;
@@ -1144,6 +1144,8 @@ async function dashboardHandler(env,user=null) {
   });
 }
 
+const DOC_STATUS = ["DRAF","BERLAKU","DITANDATANGANI","TIDAK_BERLAKU"];
+function normDocStatus(v) { const u=String(v||"").toUpperCase(); return DOC_STATUS.includes(u)?u:"BERLAKU"; }
 function safeFilename(name) {
   return String(name || "file").replace(/[^a-zA-Z0-9._-]+/g,"-").replace(/-+/g,"-").slice(0,120) || "file";
 }
@@ -1171,7 +1173,7 @@ async function uploadDocument(request, env, user) {
     relatedCollection:String(fd.get("relatedCollection") || ""),
     relatedId:String(fd.get("relatedId") || ""),
     originalName:file.name,mimeType:file.type || "application/octet-stream",size:file.size,
-    objectKey:key,version:1,status:"ACTIVE",uploadedAt:new Date().toISOString(),uploadedBy:user.name || user.username
+    objectKey:key,version:1,status:"ACTIVE",docStatus:normDocStatus(fd.get("docStatus")),revisionNote:"",history:[],uploadedAt:new Date().toISOString(),uploadedBy:user.name || user.username
   };
   const rec = await upsertRecord(env,"project_documents",id,data,user);
   await audit(env,user,"UPLOAD_DOCUMENT","project_documents",id,projectId,{category,title:data.title});
@@ -1188,7 +1190,7 @@ async function updateDocument(request, env, user, id) {
   let newFile = null;
   if (type.includes("multipart/form-data")) {
     const fd = await request.formData();
-    for (const k of ["projectId","category","title","notes","relatedCollection","relatedId","status"]) {
+    for (const k of ["projectId","category","title","notes","relatedCollection","relatedId","status","docStatus","revisionNote"]) {
       if (fd.has(k)) patch[k] = String(fd.get(k) || "");
     }
     const f = fd.get("file");
@@ -1196,13 +1198,26 @@ async function updateDocument(request, env, user, id) {
   } else {
     patch = await parseJson(request) || {};
   }
+  for (const k of ["history","version","objectKey","replacedAt","replacedBy","uploadedAt","uploadedBy","storage","size","mimeType","originalName"]) delete patch[k];
   const merged = {...old.data,...patch};
   if (patch.category) merged.category = String(patch.category).toUpperCase();
+  if (patch.docStatus !== undefined) merged.docStatus = DOC_STATUS.includes(String(patch.docStatus).toUpperCase()) ? String(patch.docStatus).toUpperCase() : (old.data.docStatus || "BERLAKU");
+  // Versi lama TIDAK dihapus: disimpan di riwayat (history) setiap kali file/link diganti.
+  const simpanVersiLama = () => {
+    const h = Array.isArray(old.data.history) ? old.data.history.slice() : [];
+    h.unshift({version:num(old.data.version||1),storage:old.data.objectKey?"R2":"LINK",objectKey:old.data.objectKey||"",externalUrl:old.data.externalUrl||"",linkType:old.data.linkType||"",
+      originalName:old.data.originalName||"",mimeType:old.data.mimeType||"",size:num(old.data.size||0),
+      uploadedAt:old.data.replacedAt||old.data.uploadedAt||"",uploadedBy:old.data.replacedBy||old.data.uploadedBy||"",revisionNote:old.data.revisionNote||"",docStatus:old.data.docStatus||"BERLAKU",
+      supersededAt:new Date().toISOString(),supersededBy:user.name||user.username});
+    merged.history = h.slice(0,100);
+  };
   if (Object.prototype.hasOwnProperty.call(patch,"externalUrl") && String(patch.externalUrl||"").trim()) {
     const link=classifyDocLink(patch.externalUrl); if(link.error) return json({ok:false,message:link.error},400);
-    if (old.data.objectKey && env.FILES) { try { await env.FILES.delete(old.data.objectKey); } catch (_) {} }
+    const berubah = String(old.data.externalUrl||"")!==link.url || Boolean(old.data.objectKey);
+    if (berubah) simpanVersiLama();
     Object.assign(merged,{storage:"LINK",externalUrl:link.url,linkType:link.linkType,originalName:link.label,mimeType:"text/uri-list",size:0,objectKey:""});
-    if (String(old.data.externalUrl||"")!==link.url) { merged.version=num(old.data.version||1)+1; merged.replacedAt=new Date().toISOString(); merged.replacedBy=user.name||user.username; }
+    if (berubah) { merged.version=num(old.data.version||1)+1; merged.replacedAt=new Date().toISOString(); merged.replacedBy=user.name||user.username; merged.revisionNote=String(patch.revisionNote||""); }
+    else merged.revisionNote=old.data.revisionNote||"";
   } else if (Object.prototype.hasOwnProperty.call(patch,"externalUrl")) { delete merged.externalUrl; merged.externalUrl=old.data.externalUrl||""; }
   if (normalizeRole(user)==="drafter" && String(merged.category||"").toUpperCase()!=="AS_BUILT") return json({ok:false,message:"Drafter hanya dapat mengubah dokumen kategori AS_BUILT."},403);
   const deniedNew = await requireProjectAccess(env,user,merged.projectId); if (deniedNew) return deniedNew;
@@ -1212,7 +1227,8 @@ async function updateDocument(request, env, user, id) {
     const category = String(merged.category || "OTHER").toUpperCase();
     const key = `projects/${safeFilename(merged.projectId)}/${safeFilename(category)}/${id}-v${num(merged.version)+1}-${safeFilename(newFile.name)}`;
     await env.FILES.put(key,newFile.stream(),{httpMetadata:{contentType:newFile.type || "application/octet-stream"}});
-    if (old.data.objectKey) { try { await env.FILES.delete(old.data.objectKey); } catch (_) {} }
+    simpanVersiLama();
+    merged.revisionNote = String(patch.revisionNote||"");
     merged.objectKey = key;
     merged.storage = "R2"; merged.externalUrl = ""; merged.linkType = "";
     merged.originalName = newFile.name;
@@ -1222,8 +1238,10 @@ async function updateDocument(request, env, user, id) {
     merged.replacedAt = new Date().toISOString();
     merged.replacedBy = user.name || user.username;
   }
+  if (!newFile && !(Object.prototype.hasOwnProperty.call(patch,"externalUrl") && merged.version!==old.data.version)) merged.revisionNote = old.data.revisionNote || "";
+  merged.history = merged.history || old.data.history || [];
   const rec = await upsertRecord(env,"project_documents",id,merged,user);
-  await audit(env,user,"EDIT_DOCUMENT","project_documents",id,merged.projectId || "",{version:merged.version || 1});
+  await audit(env,user,merged.version!==old.data.version?"NEW_DOCUMENT_VERSION":"EDIT_DOCUMENT","project_documents",id,merged.projectId || "",{version:merged.version || 1,title:merged.title||""});
   return json({ok:true,document:rec});
 }
 
@@ -1232,7 +1250,7 @@ async function deleteDocument(env,user,id) {
   if (!old) return json({ok:false,message:"Dokumen tidak ditemukan."},404);
   const denied = await requireProjectAccess(env,user,old.data.projectId); if (denied) return denied;
   if (normalizeRole(user)==="drafter") return json({ok:false,message:"Drafter tidak dapat menghapus dokumen proyek; gunakan Ganti File As-Built."},403);
-  if (env.FILES && old.data.objectKey) { try { await env.FILES.delete(old.data.objectKey); } catch (_) {} }
+  if (env.FILES) for (const k of [old.data.objectKey,...(old.data.history||[]).map(h=>h.objectKey)].filter(Boolean)) { try { await env.FILES.delete(k); } catch (_) {} }
   await env.DB.prepare(`DELETE FROM app_records WHERE collection='project_documents' AND id=?`).bind(id).run();
   await audit(env,user,"DELETE_DOCUMENT","project_documents",id,old.data.projectId || "",{title:old.data.title || old.data.originalName || ""});
   return json({ok:true});
@@ -1269,7 +1287,7 @@ async function createDocumentLink(env,user,body) {
   const title=String(body.title||"").trim()||`${category} — ${link.label}`;
   const data={projectId,category,title,notes:String(body.notes||""),relatedCollection:String(body.relatedCollection||""),relatedId:String(body.relatedId||""),
     storage:"LINK",externalUrl:link.url,linkType:link.linkType,originalName:link.label,mimeType:"text/uri-list",size:0,
-    version:1,status:"ACTIVE",uploadedAt:new Date().toISOString(),uploadedBy:user.name||user.username,importBatch:String(body.importBatch||"")};
+    version:1,status:"ACTIVE",docStatus:normDocStatus(body.docStatus),revisionNote:"",history:[],uploadedAt:new Date().toISOString(),uploadedBy:user.name||user.username,importBatch:String(body.importBatch||"")};
   const rec=await upsertRecord(env,"project_documents",id,data,user);
   return {rec};
 }
@@ -1294,11 +1312,17 @@ async function documentLinksBulkHandler(request,env,user) {
   return json({ok:true,batch,created,skipped,errors});
 }
 
-async function downloadDocument(env,user,id) {
-  const old = await getRecord(env,"project_documents",id);
-  if (!old) return json({ok:false,message:"Dokumen tidak ditemukan."},404);
-  const denied = await requireProjectAccess(env,user,old.data.projectId); if (denied) return denied;
-  if (normalizeRole(user)==="drafter") { const assigned=await projectAssignment(env,old.data.projectId,"drafter"); if(String(assigned||"")!==String(user.id||"")) return json({ok:false,message:"Anda bukan Drafter yang ditugaskan pada proyek dokumen ini."},403); }
+async function downloadDocument(env,user,id,versi="") {
+  const rec0 = await getRecord(env,"project_documents",id);
+  if (!rec0) return json({ok:false,message:"Dokumen tidak ditemukan."},404);
+  const denied = await requireProjectAccess(env,user,rec0.data.projectId); if (denied) return denied;
+  if (normalizeRole(user)==="drafter") { const assigned=await projectAssignment(env,rec0.data.projectId,"drafter"); if(String(assigned||"")!==String(user.id||"")) return json({ok:false,message:"Anda bukan Drafter yang ditugaskan pada proyek dokumen ini."},403); }
+  let old = rec0;
+  if (versi && String(versi)!==String(rec0.data.version||1)) {
+    const h=(rec0.data.history||[]).find(x=>String(x.version)===String(versi));
+    if (!h) return json({ok:false,message:"Versi dokumen tidak ditemukan."},404);
+    old = {data:h};
+  }
   if (old.data.externalUrl && !old.data.objectKey) return Response.redirect(String(old.data.externalUrl),302);
   if (!env.FILES || !old.data.objectKey) return json({ok:false,message:"File tidak tersedia."},404);
   const obj = await env.FILES.get(old.data.objectKey);
@@ -4519,7 +4543,7 @@ async function handleRequest(request, env) {
     const docFileMatch = path.match(/^\/api\/documents\/([^/]+)\/file$/);
     if (docFileMatch && request.method === "GET") {
       if (collectionDenied(auth.user,"project_documents","read")) return json({ok:false,message:"Akses dokumen ditolak."},403);
-      return downloadDocument(env,auth.user,decodeURIComponent(docFileMatch[1]));
+      return downloadDocument(env,auth.user,decodeURIComponent(docFileMatch[1]),url.searchParams.get("v")||"");
     }
     const docMatch = path.match(/^\/api\/documents\/([^/]+)$/);
     if (docMatch && (request.method === "PUT" || request.method === "PATCH")) {
