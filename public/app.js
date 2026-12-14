@@ -125,9 +125,16 @@ async function api(path,{method='GET',body,headers={}}={}){
   const opts={method,headers:{...headers},credentials:'include'};
   if(body instanceof FormData) opts.body=body;
   else if(body!==undefined){opts.headers['content-type']='application/json';opts.body=JSON.stringify(body);}
-  const res=await fetch(path,opts);let data=null;const ct=res.headers.get('content-type')||'';
+  // V3.4.55: GET yang gagal karena server sibuk (502/503/504 — mis. batas CPU Cloudflare) dicoba ulang otomatis.
+  let res;const aman=method==='GET'||method==='HEAD';
+  for(let i=0;;i++){
+    try{res=await fetch(path,opts);}catch(e){if(aman&&i<3){await new Promise(r=>setTimeout(r,400*(i+1)));continue;}throw new Error('Koneksi ke server terputus. Periksa internet lalu coba lagi.');}
+    if(aman&&[502,503,504].includes(res.status)&&i<3){await new Promise(r=>setTimeout(r,350*(i+1)+Math.random()*250));continue;}
+    break;
+  }
+  let data=null;const ct=res.headers.get('content-type')||'';
   if(ct.includes('application/json'))data=await res.json();else data=await res.text();
-  if(!res.ok){const msg=data?.message||data?.error||`HTTP ${res.status}`;throw new Error(msg);}
+  if(!res.ok){const msg=data?.message||data?.error||([502,503,504].includes(res.status)?'Server sedang sibuk. Tunggu sebentar lalu coba lagi Bila ini muncul saat menyimpan, cek dulu apakah data sudah tersimpan sebelum mengulang.':`HTTP ${res.status}`);throw new Error(msg);}
   return data;
 }
 function toast(message,type=''){const el=document.createElement('div');el.className=`toast ${type==='err'?'err':''}`;el.textContent=message;$('#toastArea').append(el);setTimeout(()=>el.remove(),3800);}
@@ -3162,16 +3169,17 @@ pdDokumen=async function(proj){
   const fs=configs.projects.fields;const i=fs.findIndex(x=>x.name==='client');
   if(!fs.some(x=>x.name==='projectScope'))fs.splice(i+1,0,f('projectScope','Jenis Proyek','select',false,'',['EKSTERNAL','INTERNAL'],{help:'Internal = pekerjaan untuk perusahaan dalam grup MAW. Eksternal = klien luar.'}));
   const L=fs.find(x=>x.name==='legacyProject');if(L)L.label='Proyek lama — sudah berjalan/selesai sebelum memakai Nara (dokumen inti tidak wajib)';
+  const li=fs.findIndex(x=>x.name==='legacyProject');if(li>=0&&!fs.some(x=>x.name==='legacyCompleted'))fs.splice(li+1,0,f('legacyCompleted','Proyek lama ini sudah selesai dikerjakan (status tidak kembali ke Mobilisasi; yang dicek tinggal kontrak & pembayaran)','checkbox','','span-2'));
 })();
 const projScope=d=>String(d?.projectScope||'EKSTERNAL').toUpperCase()==='INTERNAL'?'INTERNAL':'EKSTERNAL';
 async function openProjectFlags(){
   const rows=[...state.projects].sort((a,b)=>projectDisplayName(a).localeCompare(projectDisplayName(b)));
-  const html=`<div class="notice blue"><b>Proyek lama</b>: proyek yang sudah berjalan/selesai sebelum memakai Nara — dokumen inti (kontrak, RAB, DED, BAST) tidak menahan status, tapi tetap bisa dilengkapi kapan saja.<br><b>Internal</b>: pekerjaan untuk perusahaan dalam grup MAW. Yang tidak dicentang = <b>Eksternal</b> (klien luar).</div>
+  const html=`<div class="notice blue"><b>Proyek lama</b>: proyek yang sudah berjalan/selesai sebelum memakai Nara — dokumen inti (kontrak, RAB, DED, BAST) tidak menahan status, tapi tetap bisa dilengkapi kapan saja.<br><b>Sudah selesai</b>: proyek lama yang pekerjaannya sudah selesai — statusnya tetap Selesai walau progress/QC tidak diinput di Nara.<br><b>Internal</b>: pekerjaan untuk perusahaan dalam grup MAW. Yang tidak dicentang = <b>Eksternal</b> (klien luar).</div>
   <div class="legacy-tools"><input id="legacySearch" placeholder="Cari proyek…"><span class="muted" id="legacyCount"></span></div>
-  <div class="table-wrap" style="max-height:55vh"><table class="table"><thead><tr><th>Proyek</th><th>Client</th><th style="text-align:center">Proyek lama</th><th style="text-align:center">Internal</th></tr></thead><tbody>${rows.map(p=>`<tr class="legacy-item" data-name="${esc((projectDisplayName(p)+' '+(p.data.client||'')).toLowerCase())}"><td>${esc(projectDisplayName(p))}</td><td class="muted">${esc(p.data.client||'-')}</td><td style="text-align:center"><input type="checkbox" name="lama" value="${esc(p.id)}" ${p.data.legacyProject?'checked':''}></td><td style="text-align:center"><input type="checkbox" name="internal" value="${esc(p.id)}" ${projScope(p.data)==='INTERNAL'?'checked':''}></td></tr>`).join('')}</tbody></table></div>`;
+  <div class="table-wrap" style="max-height:55vh"><table class="table"><thead><tr><th>Proyek</th><th>Client</th><th style="text-align:center">Proyek lama</th><th style="text-align:center">Sudah selesai</th><th style="text-align:center">Internal</th></tr></thead><tbody>${rows.map(p=>`<tr class="legacy-item" data-name="${esc((projectDisplayName(p)+' '+(p.data.client||'')).toLowerCase())}"><td>${esc(projectDisplayName(p))}</td><td class="muted">${esc(p.data.client||'-')}</td><td style="text-align:center"><input type="checkbox" name="lama" value="${esc(p.id)}" ${p.data.legacyProject?'checked':''}></td> <td style="text-align:center"><input type="checkbox" name="selesai" value="${esc(p.id)}" ${(p.data.legacyCompleted||(p.data.legacyProject&&String(p.data.status||'').toUpperCase()==='CLOSED'))?'checked':''}></td><td style="text-align:center"><input type="checkbox" name="internal" value="${esc(p.id)}" ${projScope(p.data)==='INTERNAL'?'checked':''}></td></tr>`).join('')}</tbody></table></div>`;
   openModal('Proyek Lama & Internal/Eksternal','Centang lalu Simpan. Bisa diubah lagi kapan saja.',html,async form=>{
-    const lama=new Set([...form.querySelectorAll('input[name="lama"]:checked')].map(x=>x.value));const intl=new Set([...form.querySelectorAll('input[name="internal"]:checked')].map(x=>x.value));
-    const changes=rows.map(p=>{const b={};if(Boolean(p.data.legacyProject)!==lama.has(p.id))b.legacyProject=lama.has(p.id);const sc=intl.has(p.id)?'INTERNAL':'EKSTERNAL';if(projScope(p.data)!==sc||!p.data.projectScope)b.projectScope=sc;return [p,b];}).filter(([,b])=>Object.keys(b).length);
+    const lama=new Set([...form.querySelectorAll('input[name="lama"]:checked')].map(x=>x.value));const intl=new Set([...form.querySelectorAll('input[name="internal"]:checked')].map(x=>x.value));const sel=new Set([...form.querySelectorAll('input[name="selesai"]:checked')].map(x=>x.value));
+    const changes=rows.map(p=>{const b={};if(Boolean(p.data.legacyProject)!==lama.has(p.id))b.legacyProject=lama.has(p.id);const sc=intl.has(p.id)?'INTERNAL':'EKSTERNAL';if(projScope(p.data)!==sc||!p.data.projectScope)b.projectScope=sc;const done=lama.has(p.id)&&sel.has(p.id);if(Boolean(p.data.legacyCompleted)!==done)b.legacyCompleted=done;if(done&&String(p.data.status||'').toUpperCase()!=='CLOSED')b.status='CLOSED';return [p,b];}).filter(([,b])=>Object.keys(b).length);
     if(!changes.length){toast('Tidak ada perubahan.');return;}
     let done=0;const q=[...changes];
     await Promise.all(Array.from({length:4},async()=>{while(q.length){const [p,b]=q.shift();await api(`/api/records/projects/${encodeURIComponent(p.id)}`,{method:'PUT',body:b});done++;$('#modalSave').textContent=`Menyimpan ${done}/${changes.length}…`;}}));
