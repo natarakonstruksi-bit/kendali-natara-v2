@@ -1,3 +1,11 @@
+## V3.4.58 — Pemasukan Adendum
+
+- **Tutup CCO = Adendum final**: form penutupan meminta nomor adendum & nilai adendum final (bawaan nilai RAB CCO; boleh minus untuk pekerjaan kurang). Setelah ditutup:
+  - nilai kontrak proyek bertambah (nilai awal disimpan di `contractValueOriginal`, rincian di `projects.addenda`; sekali per CCO);
+  - termin client **"Adendum N — judul"** (sumber Adendum, status Direncanakan) otomatis dibuat di Keuangan → tinggal Tagih.
+- **Termin client punya Sumber**: Kontrak awal atau Adendum. Untuk Adendum pilih CCO yang sudah ditutup (persentase dihitung dari nilai adendum), atau "Adendum di luar sistem (proyek lama)" dengan nominal manual.
+- Daftar termin menandai termin adendum dengan label **Adendum**.
+
 ## V3.4.57 — Buka aplikasi lebih cepat
 
 - Saat membuka aplikasi, `/api/dashboard` sebelumnya diminta 3× berturut-turut; kini hasilnya dipakai bersama selama 5 detik (dibuang saat Refresh atau setelah menyimpan data).
