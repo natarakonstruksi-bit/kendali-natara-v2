@@ -3151,3 +3151,51 @@ pdDokumen=async function(proj){
   const add=canCollection('project_documents','create')?'<button class="btn primary small" id="pdAddLink" type="button">🔗 Tambah Link Drive</button>':'';
   return `<div class="card"><div class="card-head"><div><h3>Dokumen Proyek</h3><p>${rows.length} dokumen dalam ${folders.length} folder.</p></div><div class="card-actions">${add}${pdMore('documents','Buka Arsip Dokumen')}</div></div><div class="card-body pd-docs">${folders.map(f=>`<div class="pd-doc-group"><h4>${DOC_FOLDER_ICON[f.key]||'📁'} ${esc(docLabel(f.key))} <span class="muted">(${f.rows.length})</span></h4>${f.rows.map(x=>`<button type="button" class="pd-doc" data-pd-doc="${esc(x.id)}"><span class="pd-doc-title">${esc(x.data.title||x.data.originalName||'-')} <span class="pill green">v${fmtNum(x.data.version||1,0)}</span></span><span class="tiny muted">${esc(fmtDate(docUpdated(x.data)))}</span></button>`).join('')}</div>`).join('')||'<div class="empty">Belum ada dokumen untuk proyek ini.</div>'}</div></div>`;
 };
+
+/* ========================================================================== */
+/* NARA SYSTEM V3.4.54 — Jenis proyek Internal / Eksternal + filter proyek     */
+/* Internal = pekerjaan untuk perusahaan dalam grup MAW (MAW, Garasita,        */
+/* Bangun Nusa, Rumsy, dll). Eksternal = klien luar. "Proyek lama" (sudah ada) */
+/* kini juga punya filter & bisa diatur bersama dalam satu layar.              */
+/* ========================================================================== */
+(function(){
+  const fs=configs.projects.fields;const i=fs.findIndex(x=>x.name==='client');
+  if(!fs.some(x=>x.name==='projectScope'))fs.splice(i+1,0,f('projectScope','Jenis Proyek','select',false,'',['EKSTERNAL','INTERNAL'],{help:'Internal = pekerjaan untuk perusahaan dalam grup MAW. Eksternal = klien luar.'}));
+  const L=fs.find(x=>x.name==='legacyProject');if(L)L.label='Proyek lama — sudah berjalan/selesai sebelum memakai Nara (dokumen inti tidak wajib)';
+})();
+const projScope=d=>String(d?.projectScope||'EKSTERNAL').toUpperCase()==='INTERNAL'?'INTERNAL':'EKSTERNAL';
+async function openProjectFlags(){
+  const rows=[...state.projects].sort((a,b)=>projectDisplayName(a).localeCompare(projectDisplayName(b)));
+  const html=`<div class="notice blue"><b>Proyek lama</b>: proyek yang sudah berjalan/selesai sebelum memakai Nara — dokumen inti (kontrak, RAB, DED, BAST) tidak menahan status, tapi tetap bisa dilengkapi kapan saja.<br><b>Internal</b>: pekerjaan untuk perusahaan dalam grup MAW. Yang tidak dicentang = <b>Eksternal</b> (klien luar).</div>
+  <div class="legacy-tools"><input id="legacySearch" placeholder="Cari proyek…"><span class="muted" id="legacyCount"></span></div>
+  <div class="table-wrap" style="max-height:55vh"><table class="table"><thead><tr><th>Proyek</th><th>Client</th><th style="text-align:center">Proyek lama</th><th style="text-align:center">Internal</th></tr></thead><tbody>${rows.map(p=>`<tr class="legacy-item" data-name="${esc((projectDisplayName(p)+' '+(p.data.client||'')).toLowerCase())}"><td>${esc(projectDisplayName(p))}</td><td class="muted">${esc(p.data.client||'-')}</td><td style="text-align:center"><input type="checkbox" name="lama" value="${esc(p.id)}" ${p.data.legacyProject?'checked':''}></td><td style="text-align:center"><input type="checkbox" name="internal" value="${esc(p.id)}" ${projScope(p.data)==='INTERNAL'?'checked':''}></td></tr>`).join('')}</tbody></table></div>`;
+  openModal('Proyek Lama & Internal/Eksternal','Centang lalu Simpan. Bisa diubah lagi kapan saja.',html,async form=>{
+    const lama=new Set([...form.querySelectorAll('input[name="lama"]:checked')].map(x=>x.value));const intl=new Set([...form.querySelectorAll('input[name="internal"]:checked')].map(x=>x.value));
+    const changes=rows.map(p=>{const b={};if(Boolean(p.data.legacyProject)!==lama.has(p.id))b.legacyProject=lama.has(p.id);const sc=intl.has(p.id)?'INTERNAL':'EKSTERNAL';if(projScope(p.data)!==sc||!p.data.projectScope)b.projectScope=sc;return [p,b];}).filter(([,b])=>Object.keys(b).length);
+    if(!changes.length){toast('Tidak ada perubahan.');return;}
+    let done=0;const q=[...changes];
+    await Promise.all(Array.from({length:4},async()=>{while(q.length){const [p,b]=q.shift();await api(`/api/records/projects/${encodeURIComponent(p.id)}`,{method:'PUT',body:b});done++;$('#modalSave').textContent=`Menyimpan ${done}/${changes.length}…`;}}));
+    toast(`${changes.length} proyek diperbarui.`);state.cache.clear();state.dashboard=null;await refreshAfterMutation();
+  });
+  const count=()=>{$('#legacyCount').textContent=`${$$('#modalForm input[name="lama"]:checked').length} proyek lama · ${$$('#modalForm input[name="internal"]:checked').length} internal`;};
+  $$('#modalForm input[type="checkbox"]').forEach(x=>x.onchange=count);count();
+  $('#legacySearch').oninput=e=>{const q=e.target.value.toLowerCase();$$('#modalForm .legacy-item').forEach(l=>l.classList.toggle('hidden',q&&!l.dataset.name.includes(q)));};
+}
+openLegacyProjects=openProjectFlags;
+const v3454BaseRenderProjects=renderProjects;
+renderProjects=async function(...args){
+  const out=await v3454BaseRenderProjects.apply(this,args);
+  try{
+    const b=$('#legacyBtn');if(b){b.textContent='Proyek Lama & Internal';b.onclick=openProjectFlags;}
+    const rows=await loadCollection('projects');const trs=$$('#content table tbody tr');
+    trs.forEach((tr,i)=>{const r=rows[i];if(!r||tr.querySelector('td.empty'))return;const sc=projScope(r.data);tr.dataset.scope=sc;tr.dataset.lama=r.data.legacyProject?'1':'0';
+      const td=tr.querySelector('td');if(td&&!td.querySelector('.scope-pill'))td.insertAdjacentHTML('beforeend',` <span class="pill ${sc==='INTERNAL'?'blue':'green'} scope-pill">${sc==='INTERNAL'?'Internal':'Eksternal'}</span>`);});
+    const n=k=>trs.filter(tr=>!tr.querySelector('td.empty')&&k(tr)).length;
+    const chips=[['all','Semua',()=>true],['EKSTERNAL','Eksternal',tr=>tr.dataset.scope==='EKSTERNAL'],['INTERNAL','Internal',tr=>tr.dataset.scope==='INTERNAL'],['lama','Proyek lama',tr=>tr.dataset.lama==='1'],['baru','Proyek berjalan (bukan lama)',tr=>tr.dataset.lama!=='1']];
+    const head=$('#content .card .card-head');
+    if(head&&!$('#projFilter')){head.insertAdjacentHTML('afterend',`<div id="projFilter" style="display:flex;gap:6px;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line,#eef0f2)">${chips.map(([k,l,fn])=>`<button type="button" class="btn small ${k===(state.projFilter||'all')?'primary':'ghost'}" data-pf="${k}">${l} (${n(fn)})</button>`).join('')}</div>`);}
+    const apply=()=>{const fn=(chips.find(c=>c[0]===(state.projFilter||'all'))||chips[0])[2];trs.forEach(tr=>{if(!tr.querySelector('td.empty'))tr.classList.toggle('hidden',!fn(tr));});$$('[data-pf]').forEach(x=>{x.classList.toggle('primary',x.dataset.pf===(state.projFilter||'all'));x.classList.toggle('ghost',x.dataset.pf!==(state.projFilter||'all'));});};
+    $$('[data-pf]').forEach(x=>x.onclick=()=>{state.projFilter=x.dataset.pf;apply();});apply();
+  }catch(_){}
+  return out;
+};
