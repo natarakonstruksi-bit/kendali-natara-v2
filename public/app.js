@@ -121,7 +121,16 @@ function canCollection(c,a='read'){return Boolean(state.access?.collections?.[c]
 function cap(k){return Boolean(state.access?.capabilities?.[k]);}
 function assignedProjectScope(){return ['site_manager'].includes(state.access?.roleKey);}
 
-async function api(path,{method='GET',body,headers={}}={}){
+// V3.4.57: /api/dashboard yang diminta berulang dalam 5 detik (saat membuka aplikasi dipanggil 3×) memakai hasil yang sama.
+const apiDashMemo=new Map();
+async function api(path,opt={}){
+  const method=(opt.method||'GET').toUpperCase();
+  if(method!=='GET'){apiDashMemo.clear();return apiAsli(path,opt);}
+  if(!/^\/api\/dashboard(\?|$)/.test(path))return apiAsli(path,opt);
+  const m=apiDashMemo.get(path);if(m&&Date.now()-m.t<5000)return m.p;
+  const p=apiAsli(path,opt);apiDashMemo.set(path,{t:Date.now(),p});p.catch(()=>apiDashMemo.delete(path));return p;
+}
+async function apiAsli(path,{method='GET',body,headers={}}={}){
   const opts={method,headers:{...headers},credentials:'include'};
   if(body instanceof FormData) opts.body=body;
   else if(body!==undefined){opts.headers['content-type']='application/json';opts.body=JSON.stringify(body);}
@@ -997,10 +1006,12 @@ const v33BaseRenderDashboard=renderDashboard;
 renderDashboard=async function(){
   await v33BaseRenderDashboard();
   if(!cap('divisionReportReview'))return;
-  const [qcReports,atiReports]=await Promise.all([loadCollection('qc_reports',false),loadCollection('ati_reports',false)]);
+  // V3.4.57: kotak masuk cukup memuat ringkasan (slim); detail lengkap dimuat saat tombol Lihat ditekan.
+  const ambilRingkas=async c=>{const k=`${c}|slim`;if(state.cache.has(k))return state.cache.get(k);const r=(await api(`/api/records/${c}?slim=1&limit=60`).catch(()=>({rows:[]}))).rows||[];state.cache.set(k,r);return r;};
+  const [qcReports,atiReports]=await Promise.all([ambilRingkas('qc_reports'),ambilRingkas('ati_reports')]);
   const incoming=[...qcReports.map(r=>({...r,division:'QC'})),...atiReports.map(r=>({...r,division:'ATI'}))].filter(r=>String(r.data.status||'SUBMITTED').toUpperCase()!=='REVIEWED').sort((a,b)=>String(b.data.submittedAt||'').localeCompare(String(a.data.submittedAt||'')));
   $('#content').insertAdjacentHTML('afterbegin',`<div class="card report-inbox" style="margin-bottom:16px"><div class="card-head"><div><h3>Laporan Divisi Masuk</h3><p>Laporan QC dan ATI yang dikirim ke Head Unit Bisnis dan belum ditandai selesai direview.</p></div><span class="pill orange">${incoming.length} menunggu review</span></div><div class="table-wrap"><table class="table"><thead><tr><th>Divisi</th><th>Periode</th><th>Dikirim Oleh</th><th>Ringkasan</th><th>Aksi</th></tr></thead><tbody>${incoming.slice(0,12).map(r=>`<tr><td><b>${r.division}</b></td><td>${esc(v33ReportPeriodLabel(r.data))}</td><td>${esc(r.data.submittedByName||'-')}</td><td>${esc(v33ReportSummary(r.division,r.data))}</td><td class="actions"><button class="btn small" data-inbox-detail="${r.division}" data-id="${r.id}">Lihat</button><button class="btn small success" data-inbox-review="${r.division}" data-id="${r.id}">Tandai Dibaca</button></td></tr>`).join('')||'<tr><td colspan="5" class="empty">Tidak ada laporan baru.</td></tr>'}</tbody></table></div></div>`);
-  $$('[data-inbox-detail]').forEach(b=>{const list=b.dataset.inboxDetail==='QC'?qcReports:atiReports;b.onclick=()=>v33OpenReportDetail(b.dataset.inboxDetail,list.find(x=>x.id===b.dataset.id));});
+  $$('[data-inbox-detail]').forEach(b=>{const col=b.dataset.inboxDetail==='QC'?'qc_reports':'ati_reports';b.onclick=async()=>{const r=(await api(`/api/records/${col}?id=${encodeURIComponent(b.dataset.id)}`)).rows?.[0];v33OpenReportDetail(b.dataset.inboxDetail,r);};});
   $$('[data-inbox-review]').forEach(b=>b.onclick=async()=>{await api(`/api/reports/${b.dataset.inboxReview.toLowerCase()}/${encodeURIComponent(b.dataset.id)}/review`,{method:'POST'});toast('Laporan ditandai sudah direview.');state.cache.clear();await renderDashboard();});
 };
 
@@ -3249,3 +3260,5 @@ renderProjects=async function(...args){
   const tandai=()=>{nav.querySelectorAll('.nav-group').forEach(g=>{const aktif=Boolean(g.querySelector('.nav-item.active'));if(g.classList.contains('ada-aktif')!==aktif)g.classList.toggle('ada-aktif',aktif);if(aktif&&g.classList.contains('tutup'))g.classList.remove('tutup');});};
   new MutationObserver(ms=>{if(ms.some(m=>m.target.classList?.contains('nav-item')))tandai();}).observe(nav,{subtree:true,attributes:true,attributeFilter:['class']});tandai();
 }catch(e){console.warn('sidebar',e);}})();
+/* V3.4.57: Refresh / simpan data juga membuang hasil dashboard yang diingat sementara. */
+try{const asli=state.cache.clear.bind(state.cache);state.cache.clear=()=>{apiDashMemo.clear();asli();};}catch(_){}
