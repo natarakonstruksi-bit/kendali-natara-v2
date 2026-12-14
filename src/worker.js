@@ -29,7 +29,7 @@ async function verifikasiTiketSipatuo(token, secret, kodeUnit, { toleransiDetik 
 }
 // ---- SIPATUO-SSO-VERIFY:END ----
 
-const APP_VERSION = "APP-V3.4.56";
+const APP_VERSION = "APP-V3.4.57";
 const SERVICE_NAME = "Nara System";
 const SESSION_COOKIE = "kendali_session";
 const SESSION_TTL_SEC = 12 * 60 * 60;
@@ -767,6 +767,7 @@ async function listRecords(env, collection, url, user=null) {
   const relatedId = qsEq(url,"relatedId");
   const status = qsEq(url,"status");
   const id = qsEq(url,"id");
+  const slim = url.searchParams.get("slim")==="1" && ["qc_reports","ati_reports"].includes(collection);
   if (projectId && user && !(await userCanAccessProject(env,user,projectId))) return [];
   // V3.4.55: koleksi besar (ribuan baris kas impor) dibatasi 300 baris terbaru bila tidak diminta lain, agar tidak melewati batas CPU Worker.
   const BESAR = new Set(["cash_out","cash_in","partner_payments","email_outbox","workflow_tasks"]);
@@ -789,6 +790,8 @@ async function listRecords(env, collection, url, user=null) {
   let rows = (res.results || []).map(r => {
     const data = safeJsonParse(r.data_json, {});
     if (collection === "users") data.password = "";
+    // V3.4.57: ?slim=1 untuk laporan divisi — snapshot besar (±25 KB/laporan) diganti ringkasan angka saja.
+    if (slim && data.snapshot && typeof data.snapshot === "object") { data.snapshot = {metrics:data.snapshot.metrics||{}}; data.snapshotSlim = true; }
     return {id:r.id,data,updated_at:r.updated_at};
   });
   if (user && isProjectScopedRole(user)) {
