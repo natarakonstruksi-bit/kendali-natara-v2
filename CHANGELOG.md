@@ -1,3 +1,8 @@
+## V3.4.56 — Sidebar lebih simpel
+
+- Menu samping dikelompokkan: menu utama (Dashboard, Tugas Saya, Proyek, Dokumen) selalu tampil; Keuangan, Lapangan, Quality Control, Penyelesaian Proyek, Unit Grup, dan Pengaturan bisa dilipat/dibuka.
+- Kelompok yang berisi menu aktif otomatis terbuka; status buka/tutup diingat per browser. Kelompok tanpa menu yang boleh dibuka role tersebut disembunyikan.
+
 ## V3.4.55 — Perbaikan "HTTP 503" (batas CPU Cloudflare) & status proyek lama
 
 - **Penyebab 503**: Dashboard, Keuangan, dan daftar kas membaca seluruh ±7.800 baris kas (hasil impor) satu per satu sehingga Worker melewati batas CPU Cloudflare ("Worker exceeded resource limits").
