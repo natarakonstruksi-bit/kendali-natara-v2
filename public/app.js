@@ -3207,3 +3207,45 @@ renderProjects=async function(...args){
   }catch(_){}
   return out;
 };
+
+/* ========================================================================== */
+/* NARA SYSTEM V3.4.56 — Sidebar lebih simpel: menu dikelompokkan & bisa dilipat */
+/* Menu utama selalu tampil; kelompok lain terlipat dan otomatis terbuka bila    */
+/* berisi menu yang sedang aktif. Hak akses per role tetap (tombol .hidden).     */
+/* ========================================================================== */
+(function sidebarSimpel(){try{
+  const nav=document.getElementById('nav');if(!nav||!nav.dataset||nav.dataset.grouped||!document.head||typeof MutationObserver==='undefined')return;nav.dataset.grouped='1';
+  const GROUPS=[
+    ['utama','',['dashboard','tasks','projects','documents']],
+    ['uang','Keuangan',['finance','payments','fund_requests','directory']],
+    ['lapangan','Lapangan',['progress','opname','asbuilt','material','procurement','cco']],
+    ['qc','Quality Control',['qc','qc_archive']],
+    ['tutup','Penyelesaian Proyek',['flow','closeout']],
+    ['unit','Unit Grup',['tajama','daarp','ati']],
+    ['atur','Pengaturan',['employees','master','public_info','audit']]
+  ];
+  const st=document.createElement('style');st.textContent=`
+#nav .nav-group{margin:2px 0}
+#nav .nav-group-head{width:100%;display:flex;align-items:center;justify-content:space-between;border:0;background:transparent;color:#8a94a6;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:12px 12px 6px;cursor:pointer}
+#nav .nav-group-head:hover{color:#e4e7ec}
+#nav .nav-group-head .chev{transition:transform .18s ease;font-size:10px}
+#nav .nav-group.tutup .nav-group-head .chev{transform:rotate(-90deg)}
+#nav .nav-group.tutup .nav-group-body{display:none}
+#nav .nav-group.ada-aktif .nav-group-head{color:#fff}
+#nav .nav-group:not(:has(.nav-item:not(.hidden))){display:none}
+#nav .nav-group-utama{padding-bottom:6px;margin-bottom:4px;border-bottom:1px solid rgba(255,255,255,.08)}`;document.head.appendChild(st);
+  const simpan=()=>{try{localStorage.setItem('naraNavOpen',JSON.stringify([...nav.querySelectorAll('.nav-group:not(.tutup)')].map(g=>g.dataset.g)));}catch(_){}};
+  let buka=[];try{buka=JSON.parse(localStorage.getItem('naraNavOpen')||'[]');}catch(_){}
+  const sisa=[...nav.querySelectorAll('[data-view]')];
+  for(const [key,label,views] of GROUPS){
+    const items=views.map(v=>nav.querySelector(`[data-view="${v}"]`)).filter(Boolean);if(!items.length)continue;
+    const g=document.createElement('div');g.className='nav-group'+(label?'':' nav-group-utama');g.dataset.g=key;
+    if(label){g.innerHTML=`<button type="button" class="nav-group-head"><span>${label}</span><span class="chev">▾</span></button>`;if(!buka.includes(key))g.classList.add('tutup');
+      g.querySelector('.nav-group-head').onclick=()=>{g.classList.toggle('tutup');simpan();};}
+    const body=document.createElement('div');body.className='nav-group-body';items.forEach(b=>{body.appendChild(b);sisa.splice(sisa.indexOf(b),1);});g.appendChild(body);nav.appendChild(g);
+  }
+  if(sisa.length){const g=document.createElement('div');g.className='nav-group tutup';g.dataset.g='lain';g.innerHTML='<button type="button" class="nav-group-head"><span>Lainnya</span><span class="chev">▾</span></button>';const body=document.createElement('div');body.className='nav-group-body';sisa.forEach(b=>body.appendChild(b));g.appendChild(body);g.querySelector('.nav-group-head').onclick=()=>{g.classList.toggle('tutup');simpan();};nav.appendChild(g);}
+  // Kelompok yang berisi menu aktif selalu terbuka & ditandai.
+  const tandai=()=>{nav.querySelectorAll('.nav-group').forEach(g=>{const aktif=Boolean(g.querySelector('.nav-item.active'));if(g.classList.contains('ada-aktif')!==aktif)g.classList.toggle('ada-aktif',aktif);if(aktif&&g.classList.contains('tutup'))g.classList.remove('tutup');});};
+  new MutationObserver(ms=>{if(ms.some(m=>m.target.classList?.contains('nav-item')))tandai();}).observe(nav,{subtree:true,attributes:true,attributeFilter:['class']});tandai();
+}catch(e){console.warn('sidebar',e);}})();
