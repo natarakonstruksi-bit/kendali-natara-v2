@@ -29,7 +29,7 @@ async function verifikasiTiketSipatuo(token, secret, kodeUnit, { toleransiDetik 
 }
 // ---- SIPATUO-SSO-VERIFY:END ----
 
-const APP_VERSION = "APP-V3.4.57";
+const APP_VERSION = "APP-V3.4.58";
 const SERVICE_NAME = "Nara System";
 const SESSION_COOKIE = "kendali_session";
 const SESSION_TTL_SEC = 12 * 60 * 60;
@@ -2364,15 +2364,44 @@ async function ccoActionHandler(request,env,user,id) {
       need(allowed("ccoAdmin"),"Hanya Admin/Manajemen yang dapat menutup CCO."); need(["CLIENT_APPROVED","ADDENDUM_PROCESS"].includes(oldStatus),"CCO belum berada pada tahap Addendum.");
       const doc=await env.DB.prepare(`SELECT id FROM app_records WHERE collection='project_documents' AND json_extract(data_json,'$.projectId')=? AND json_extract(data_json,'$.relatedCollection')='cco' AND json_extract(data_json,'$.relatedId')=? AND upper(COALESCE(json_extract(data_json,'$.category'),''))='CCO_ADDENDUM' LIMIT 1`).bind(String(d.projectId||""),id).first();
       need(Boolean(doc),"Upload dokumen Addendum final terlebih dahulu sebelum CCO ditutup."); next="CLOSED"; d.closedAt=new Date().toISOString(); d.closedBy=user.id;
+      // V3.4.58: nilai adendum final (boleh minus untuk pekerjaan kurang); bawaan = nilai RAB CCO.
+      const av=body.addendumValue!==undefined&&String(body.addendumValue).trim()!==""?num(body.addendumValue):num(d.amount); d.addendumValue=Math.round(av); if(body.addendumNo) d.addendumNo=String(body.addendumNo).trim();
     }
     else return json({ok:false,message:"Action CCO tidak dikenal."},400);
   } catch (e) { return json({ok:false,message:e.message || "Action CCO ditolak."},409); }
   d.status=next;
   const hist=Array.isArray(d.history)?d.history.slice(-30):[]; hist.push({at:new Date().toISOString(),action,from:oldStatus,to:next,by:user.id,note:String(body.notes||"")}); d.history=hist;
   const out=await upsertRecord(env,"cco",id,d,user);
+  if (next==="CLOSED" && oldStatus!=="CLOSED") { try { await terapkanAdendum(env,user,out); } catch (e) { await audit(env,user,"ADDENDUM_APPLY_FAILED","cco",id,d.projectId||"",{message:e.message}); } }
   await syncWorkflowTask(env,"cco",id,d,user);
   await audit(env,user,"CCO_ACTION", "cco", id, d.projectId || "", {action,from:oldStatus,to:next});
   return json({ok:true,row:out});
+}
+
+// V3.4.58 — Adendum: saat CCO ditutup, nilai adendum ditambahkan ke nilai kontrak proyek (sekali per CCO, tercatat di
+// projects.addenda) dan termin client "Adendum" disiapkan (status PLANNED) supaya bisa langsung ditagih dari Keuangan.
+async function terapkanAdendum(env,user,cco) {
+  const d=cco.data||{}; const pid=String(d.projectId||""); const nilai=Math.round(num(d.addendumValue??d.amount)); if(!pid||!nilai) return;
+  const p=await getRecord(env,"projects",pid); if(!p) return;
+  const addenda=Array.isArray(p.data.addenda)?p.data.addenda.slice():[];
+  if(!addenda.some(a=>a.ccoId===cco.id)){
+    const awal=p.data.contractValueOriginal!==undefined?num(p.data.contractValueOriginal):pickNum(p.data,["contractValue","nilaiKontrak"]);
+    const no=String(d.addendumNo||`Adendum ${addenda.length+1}`);
+    addenda.push({ccoId:cco.id,no,title:String(d.title||""),value:nilai,at:new Date().toISOString(),by:user.name||user.username});
+    const total=awal+addenda.reduce((s,a)=>s+num(a.value),0);
+    await upsertRecord(env,"projects",pid,{...p.data,contractValueOriginal:awal,addenda,contractValue:total},user);
+    await audit(env,user,"ADDENDUM_APPLIED","projects",pid,pid,{ccoId:cco.id,value:nilai,contractValue:total});
+  }
+  if(nilai>0){
+    const tid=`TRM-ADD-${cco.id}`;
+    if(!(await getRecord(env,"project_terms",tid))){
+      const ada=await rowsWhere(env,"project_terms","json_extract(data_json,'$.projectId')=?",[pid]);
+      const no=(addenda.find(a=>a.ccoId===cco.id)||{}).no||"Adendum";
+      const t={projectId:pid,source:"ADENDUM",ccoId:cco.id,status:"PLANNED",termNo:ada.length+1,label:`${no} — ${String(d.title||"").slice(0,80)}`,percent:100,grossAmount:nilai,retentionPct:0,progressRequired:0,dueDate:""};
+      Object.assign(t,await normalizeProjectTerm(env,t));
+      await upsertRecord(env,"project_terms",tid,t,user); await syncWorkflowTask(env,"project_terms",tid,t,user);
+    }
+  }
 }
 
 // V3.4.38 — Pengajuan Dana hanya untuk kebutuhan operasional / kas kecil.
@@ -3129,7 +3158,12 @@ async function normalizeProjectTerm(env,d) {
   const st=String(d.status||"PLANNED").toUpperCase();
   if(!["PLANNED","RETURNED"].includes(st)) throw new Error("Termin yang sudah ditagih/diterima tidak dapat diubah dari form ini.");
   const p=await getRecord(env,"projects",String(d.projectId)); if(!p) throw new Error("Proyek tidak ditemukan.");
-  const cv=num(d.contractValue)||pickNum(p.data,["contractValue","nilaiKontrak","contract","value"]);
+  // V3.4.58: termin adendum → persentase dihitung dari nilai adendum (CCO), bukan nilai kontrak awal.
+  const sumber=String(d.source||"KONTRAK").toUpperCase()==="ADENDUM"?"ADENDUM":"KONTRAK";
+  let cv=num(d.contractValue)||pickNum(p.data,["contractValue","nilaiKontrak","contract","value"]);
+  if(sumber==="ADENDUM"){ const c=d.ccoId?await getRecord(env,"cco",String(d.ccoId)):null; if(d.ccoId&&!c) throw new Error("Adendum (CCO) tidak ditemukan."); if(c&&String(c.data.projectId)!==String(d.projectId)) throw new Error("Adendum bukan milik proyek ini."); cv=c?num(c.data.addendumValue??c.data.amount):0; d.ccoTitle=c?String(c.data.title||""):String(d.ccoTitle||""); }
+  else { d.ccoId=""; d.ccoTitle=""; }
+  d.source=sumber;
   const percent=Math.max(0,Math.min(100,num(d.percent)));
   let gross=num(d.grossAmount); if(!gross && percent && cv) gross=Math.round(cv*percent/100);
   if(gross<=0) throw new Error("Nilai termin wajib diisi (persentase × nilai kontrak, atau nominal).");
