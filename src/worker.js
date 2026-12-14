@@ -29,7 +29,7 @@ async function verifikasiTiketSipatuo(token, secret, kodeUnit, { toleransiDetik 
 }
 // ---- SIPATUO-SSO-VERIFY:END ----
 
-const APP_VERSION = "APP-V3.4.54";
+const APP_VERSION = "APP-V3.4.55";
 const SERVICE_NAME = "Nara System";
 const SESSION_COOKIE = "kendali_session";
 const SESSION_TTL_SEC = 12 * 60 * 60;
@@ -768,7 +768,9 @@ async function listRecords(env, collection, url, user=null) {
   const status = qsEq(url,"status");
   const id = qsEq(url,"id");
   if (projectId && user && !(await userCanAccessProject(env,user,projectId))) return [];
-  const limit = Math.min(Math.max(Number(url.searchParams.get("limit") || 1000),1),5000);
+  // V3.4.55: koleksi besar (ribuan baris kas impor) dibatasi 300 baris terbaru bila tidak diminta lain, agar tidak melewati batas CPU Worker.
+  const BESAR = new Set(["cash_out","cash_in","partner_payments","email_outbox","workflow_tasks"]);
+  const limit = Math.min(Math.max(Number(url.searchParams.get("limit") || (BESAR.has(collection) ? 300 : 1000)),1),5000);
   const where = ["collection=?"];
   const bind = [collection];
   if (id) { where.push("id=?"); bind.push(id); }
@@ -1050,6 +1052,7 @@ function evaluateProject(projectRow, all) {
   const missing = arr => arr.filter(x => !docs.has(x));
   // V3.4.38 — Proyek lama: dokumen tidak menjadi syarat gate (status mengikuti progress, QC, dan keuangan).
   const legacyProject = truthy(p.legacyProject);
+  const legacyDone = legacyProject && (truthy(p.legacyCompleted) || String(p.status||"").toUpperCase()==="CLOSED");
   const coreMissing = legacyProject ? [] : missing(DOC_CORE);
   const preconMissing = legacyProject ? [] : missing(DOC_PRECON);
   const phoMissing = legacyProject ? [] : missing(["PHO_BAST"]);
@@ -1072,6 +1075,11 @@ function evaluateProject(projectRow, all) {
   const docName = x => DOC_NAME_ID[x] || x;
   if (coreMissing.length) { status="SETUP"; gate="Project Setup"; blockers=coreMissing.map(x=>`Dokumen ${docName(x)} belum ada`); }
   else if (preconMissing.length) { status="PRECON"; gate="Pre-Construction"; blockers=preconMissing.map(x=>`Dokumen ${docName(x)} belum ada`); }
+  // V3.4.55 — Proyek lama yang sudah dinyatakan selesai (legacyCompleted, atau status SELESAI saat ditandai) tidak kembali ke Mobilisasi/Pelaksanaan
+  // hanya karena progress/QC tidak pernah diinput di Nara. Yang tetap dicek: keuangan (piutang, hutang, CCO, approval).
+  else if (legacyDone) {
+    if (m.receivable > 0 || m.payable > 0 || m.pendingCco > 0 || m.pendingApprovals > 0) { status="FINANCIAL_CLOSE"; gate="Financial Close-Out"; blockers=[...(m.receivable>0?[`Piutang client ${Math.round(m.receivable).toLocaleString("id-ID")}`]:[]),...(m.payable>0?[`Hutang ${Math.round(m.payable).toLocaleString("id-ID")}`]:[]),...(m.pendingCco>0?["CCO belum selesai"]:[]),...(m.pendingApprovals>0?["Approval tertunda"]:[])]; }
+  }
   else if (m.progress <= 0) { status="MOBILIZATION"; gate="Mobilisasi"; blockers=["Progress pelaksanaan belum dimulai"]; }
   else if (m.progress < 100) { status="EXECUTION"; gate="Pelaksanaan"; blockers=[`Progress ${m.progress.toFixed(1)}%`]; }
   else if (qcChecklistMissing || m.openQc > 0 || m.openDefects > 0 || m.openIssues > 0 || phoMissing.length) {
@@ -1101,9 +1109,25 @@ function evaluateProject(projectRow, all) {
 
 async function loadControlRows(env,user=null) {
   const cols = ["projects","project_budget","cash_in","cash_out","receivables","payables","payment_requests","approvals","po","daily_progress","weekly_progress","schedule","milestones","issues","qc_work_items","qc_inspections","qc_inspection_sessions","qc_inspection_items","defects","cco","retention","closeout","project_documents","rabs","procurement"];
-  const marks = cols.map(()=>"?").join(",");
-  const res = await env.DB.prepare(`SELECT collection,id,data_json,updated_at FROM app_records WHERE collection IN (${marks}) ORDER BY updated_at DESC`).bind(...cols).all();
+  // V3.4.55: kas (ribuan baris impor) dan dokumen dibaca ringkas lewat SQL agar tidak melewati batas CPU Worker.
+  const SLIM = new Set(["cash_in","cash_out","project_documents"]);
+  const full = cols.filter(c => !SLIM.has(c));
+  const marks = full.map(()=>"?").join(",");
+  const J = k => `json_extract(data_json,'$.${k}')`;
+  const ada = k => `(${J(k)} IS NOT NULL AND ${J(k)}<>'')`;
+  const T = k => `TRIM(${J(k)})`;
+  const nilai = k => `(CASE WHEN json_type(data_json,'$.${k}') IN ('integer','real') THEN ${J(k)} WHEN ${T(k)} NOT GLOB '*[^0-9.]*' AND ${T(k)} GLOB '*[0-9]*' AND ${T(k)} NOT GLOB '*.*.*' THEN CAST(${T(k)} AS REAL) ELSE 0 END)`;
+  const jumlah = `(CASE WHEN ${ada("amount")} THEN ${nilai("amount")} WHEN ${ada("nominal")} THEN ${nilai("nominal")} WHEN ${ada("value")} THEN ${nilai("value")} WHEN ${ada("total")} THEN ${nilai("total")} ELSE 0 END)`;
+  const tgl = `substr(COALESCE(NULLIF(${J("date")},''),NULLIF(${J("tanggal")},''),NULLIF(${J("receivedAt")},''),NULLIF(${J("paidAt")},''),''),1,7)`;
+  const [res,kas,dok] = await Promise.all([
+    env.DB.prepare(`SELECT collection,id,data_json,updated_at FROM app_records WHERE collection IN (${marks}) ORDER BY updated_at DESC`).bind(...full).all(),
+    env.DB.prepare(`SELECT collection, COALESCE(${J("projectId")},'') AS pid, UPPER(TRIM(COALESCE(${J("status")},''))) AS st, ${tgl} AS bln, (CASE WHEN ${ada("unitBillId")} THEN 1 ELSE 0 END) AS ub, SUM(${jumlah}) AS amt, MAX(updated_at) AS updated_at
+      FROM app_records WHERE collection IN ('cash_in','cash_out') GROUP BY 1,2,3,4,5`).all(),
+    env.DB.prepare(`SELECT id, ${J("projectId")} AS pid, ${J("category")} AS cat, ${J("status")} AS st, updated_at FROM app_records WHERE collection='project_documents'`).all()
+  ]);
   let rows = (res.results || []).map(r => ({collection:r.collection,id:r.id,data:safeJsonParse(r.data_json,{}),updated_at:r.updated_at}));
+  (kas.results || []).forEach((r,i) => rows.push({collection:r.collection,id:`AGG-${r.collection}-${i}`,data:{projectId:r.pid,status:r.st,date:r.bln?`${r.bln}-01`:"",amount:num(r.amt),unitBillId:r.ub?"AGG":"",aggregated:true},updated_at:r.updated_at}));
+  (dok.results || []).forEach(r => rows.push({collection:"project_documents",id:r.id,data:{projectId:r.pid||"",category:r.cat||"",status:r.st||""},updated_at:r.updated_at}));
   if (user && isProjectScopedRole(user)) {
     const ids = await accessibleProjectIds(env,user);
     rows = rows.filter(r => r.collection === "projects" ? ids.has(String(r.id)) : ids.has(recordProjectId(r.collection,r.id,r.data)));
@@ -1358,7 +1382,8 @@ async function syncProjectStatus(env,user,projectId) {
   const projectRow = all.find(r => r.collection === "projects" && r.id === projectId);
   if (!projectRow) return json({ok:false,message:"Project tidak ditemukan."},404);
   const evaluation = evaluateProject(projectRow,all);
-  const updated = {...projectRow.data,status:evaluation.status,statusGate:evaluation.gate,statusSyncedAt:new Date().toISOString()};
+  const wasDone = truthy(projectRow.data.legacyProject) && (truthy(projectRow.data.legacyCompleted) || String(projectRow.data.status||"").toUpperCase()==="CLOSED");
+  const updated = {...projectRow.data,status:evaluation.status,statusGate:evaluation.gate,statusSyncedAt:new Date().toISOString(),...(wasDone?{legacyCompleted:true}:{})};
   await upsertRecord(env,"projects",projectId,updated,user);
   await audit(env,user,"SYNC_PROJECT_STATUS","projects",projectId,projectId,{status:evaluation.status,blockers:evaluation.blockers});
   return json({ok:true,evaluation});
@@ -4079,12 +4104,18 @@ async function financeSummaryHandler(env,user,url) {
   const scope=isProjectScopedRole(user)?await accessibleProjectIds(env,user):null;
   const ok=pid=>(!projectFilter||String(pid)===projectFilter)&&(!scope||scope.has(String(pid)));
   const load=async c=>((await env.DB.prepare(`SELECT id,data_json FROM app_records WHERE collection=?`).bind(c).all()).results||[]).map(r=>({id:r.id,data:safeJsonParse(r.data_json,{})}));
-  const [projects,terms,pays,pos,cashOut,cashIn,partners,workers,tukang]=await Promise.all(["projects","project_terms","partner_payments","po","cash_out","cash_in","partners","daily_workers","tukang"].map(load));
+  // V3.4.55: kas dijumlahkan di SQL (ribuan baris impor) agar tidak melewati batas CPU Worker.
+  const kasAgg=async c=>((await env.DB.prepare(`SELECT COALESCE(json_extract(data_json,'$.projectId'),'') AS pid, COALESCE(json_extract(data_json,'$.categoryKey'),'') AS ck, COALESCE(json_extract(data_json,'$.status'),'') AS st, SUM(CASE WHEN json_type(data_json,'$.amount') IN ('integer','real') THEN json_extract(data_json,'$.amount') WHEN TRIM(json_extract(data_json,'$.amount')) NOT GLOB '*[^0-9.]*' AND TRIM(json_extract(data_json,'$.amount')) GLOB '*[0-9]*' AND TRIM(json_extract(data_json,'$.amount')) NOT GLOB '*.*.*' THEN CAST(TRIM(json_extract(data_json,'$.amount')) AS REAL) ELSE 0 END) AS amt FROM app_records WHERE collection=? GROUP BY 1,2,3`).bind(c).all()).results||[]).map((r,i)=>({id:`AGG-${c}-${i}`,data:{projectId:r.pid,categoryKey:r.ck,status:r.st,amount:num(r.amt)}}));
+  const [projects,terms,pays,pos,cashOut,cashIn,partners,workers,tukang]=await Promise.all([load("projects"),load("project_terms"),load("partner_payments"),load("po"),kasAgg("cash_out"),kasAgg("cash_in"),load("partners"),load("daily_workers"),load("tukang")]);
   const P=projects.filter(p=>ok(p.id)); const pname=new Map(projects.map(p=>[p.id,p.data.name||p.id]));
   const T=terms.filter(x=>ok(x.data.projectId)), PAY=pays.filter(x=>ok(x.data.projectId)), PO=pos.filter(x=>ok(x.data.projectId)), CO=cashOut.filter(x=>ok(x.data.projectId)&&paidLike(x.data.status)), CI=cashIn.filter(x=>ok(x.data.projectId)&&paidLike(x.data.status)), W=workers.filter(x=>ok(x.data.projectId));
   const sum=(a,f)=>a.reduce((s,x)=>s+num(f(x)),0); const live=x=>String(x.data.status).toUpperCase()!=="REJECTED";
+  const kelompok=(arr,key)=>{const m=new Map();for(const x of arr){const k=String(key(x)??"");if(!m.has(k))m.set(k,[]);m.get(k).push(x);}return m;};
+  const payByContract=kelompok(PAY,x=>x.data.contractId), payByPartner=kelompok(PAY,x=>x.data.partnerId), payByProject=kelompok(PAY,x=>x.data.projectId);
+  const tByProject=kelompok(T,x=>x.data.projectId), coByProject=kelompok(CO,x=>x.data.projectId), ciByProject=kelompok(CI,x=>x.data.projectId);
+  const poByPartner=kelompok(PO,x=>x.data.partnerId||""), poByName=kelompok(PO.filter(x=>!x.data.partnerId),x=>nameKey(x.data.vendor||x.data.partnerName));
   const catOf=x=>x.data.categoryKey&&PAYMENT_CATEGORY_LABEL[x.data.categoryKey]?x.data.categoryKey:"OPERASIONAL";
-  const projectsOut=P.map(p=>{const id=p.id; const t=T.filter(x=>x.data.projectId===id); const co=CO.filter(x=>x.data.projectId===id); const ci=CI.filter(x=>x.data.projectId===id); const pay=PAY.filter(x=>x.data.projectId===id&&live(x));
+  const projectsOut=P.map(p=>{const id=p.id; const t=tByProject.get(String(id))||[]; const co=coByProject.get(String(id))||[]; const ci=ciByProject.get(String(id))||[]; const pay=(payByProject.get(String(id))||[]).filter(live);
     const byCat={}; for(const k of [...PAYMENT_CATEGORIES,"OPERASIONAL"]) byCat[k]=sum(co.filter(x=>catOf(x)===k),x=>x.data.amount);
     const received=sum(ci,x=>x.data.amount); const out=sum(co,x=>x.data.amount);
     return {projectId:id,name:p.data.name||id,contractValue:pickNum(p.data,["contractValue","nilaiKontrak"]),termsPlanned:sum(t,x=>x.data.grossAmount),termsReceived:sum(t.filter(x=>x.data.status==="PAID"),x=>x.data.receivedAmount),termsBilledOpen:sum(t.filter(x=>x.data.status==="BILLED"),x=>x.data.netAmount),retentionHeldByClient:sum(t.filter(x=>["BILLED","PAID"].includes(x.data.status)),x=>x.data.retentionAmount),cashIn:received,cashOut:out,byCategory:byCat,balance:received-out,
@@ -4095,16 +4126,16 @@ async function financeSummaryHandler(env,user,url) {
   for(const pt of partners){ const t=pt.data.partnerType; const name=pt.data.name;
     const matchPo=x=>x.data.partnerId===pt.id||(!x.data.partnerId&&nameKey(x.data.vendor||x.data.partnerName)===pt.data.nameKey);
     if(t==="VENDOR"||t==="SUBKON"){
-      const contracts=PO.filter(x=>matchPo(x)&&String(x.data.partnerType||"VENDOR")===t).map(c=>{const value=num(c.data.contractValue||c.data.amount); const cp=PAY.filter(x=>x.data.contractId===c.id&&live(x)); const prog=Math.max(0,...cp.filter(x=>!x.data.isRetentionRelease).map(x=>num(x.data.workProgressPct)));
+      const contracts=[...(poByPartner.get(String(pt.id))||[]),...(poByName.get(String(pt.data.nameKey))||[])].filter(x=>matchPo(x)&&String(x.data.partnerType||"VENDOR")===t).map(c=>{const value=num(c.data.contractValue||c.data.amount); const cp=(payByContract.get(String(c.id))||[]).filter(live); const prog=Math.max(0,...cp.filter(x=>!x.data.isRetentionRelease).map(x=>num(x.data.workProgressPct)));
         const paidGross=sum(cp.filter(x=>x.data.status==="PAID"&&!x.data.isRetentionRelease),x=>x.data.grossAmount); const paidNet=sum(cp.filter(x=>x.data.status==="PAID"),x=>x.data.paidAmount||x.data.netAmount);
         const retHeld=sum(cp.filter(x=>x.data.status==="PAID"&&!x.data.isRetentionRelease),x=>x.data.retentionAmount)-sum(cp.filter(x=>x.data.status==="PAID"&&x.data.isRetentionRelease),x=>x.data.grossAmount);
         const worked=Math.round(value*prog/100);
         return {contractId:c.id,number:c.data.number||c.id,projectId:c.data.projectId,projectName:pname.get(c.data.projectId)||"-",description:c.data.description||"",value,progress:prog,worked,paidGross,paidNet,retentionHeld:retHeld,inProcess:sum(cp.filter(x=>["SUBMITTED","OPS_APPROVED","APPROVED"].includes(x.data.status)),x=>x.data.netAmount),unpaidWorked:Math.max(0,worked-paidGross),notWorked:Math.max(0,value-worked)};});
-      const direct=PAY.filter(x=>x.data.partnerId===pt.id&&!x.data.contractId&&live(x)); const directPaid=sum(direct.filter(x=>x.data.status==="PAID"),x=>x.data.paidAmount||x.data.netAmount);
+      const direct=(payByPartner.get(String(pt.id))||[]).filter(x=>!x.data.contractId&&live(x)); const directPaid=sum(direct.filter(x=>x.data.status==="PAID"),x=>x.data.paidAmount||x.data.netAmount);
       if(!contracts.length && !direct.length && projectFilter) continue;
       partnerRows.push({id:pt.id,type:t,name,...partnerInfo(pt),phone:pt.data.phone||"",bank:[pt.data.bankName,pt.data.accountNo,pt.data.accountName].filter(Boolean).join(" · "),contracts,direct:{count:direct.length,paid:directPaid,inProcess:sum(direct.filter(x=>x.data.status!=="PAID"),x=>x.data.netAmount),projects:[...new Set(direct.map(x=>pname.get(x.data.projectId)||"-"))]},totals:{value:sum(contracts,x=>x.value),worked:sum(contracts,x=>x.worked),paid:sum(contracts,x=>x.paidNet)+directPaid,directPaid,paidGross:sum(contracts,x=>x.paidGross),retentionHeld:sum(contracts,x=>x.retentionHeld),inProcess:sum(contracts,x=>x.inProcess),unpaidWorked:sum(contracts,x=>x.unpaidWorked),notWorked:sum(contracts,x=>x.notWorked)}});
     } else if(t==="SUPPLIER"||t==="REIMBURSE"){
-      const ps=PAY.filter(x=>x.data.partnerId===pt.id&&live(x));
+      const ps=(payByPartner.get(String(pt.id))||[]).filter(live);
       if(!ps.length && projectFilter) continue;
       const byProject={}; for(const x of ps){ const k=x.data.projectId; byProject[k]=byProject[k]||{projectId:k,projectName:pname.get(k)||"-",purchased:0,paid:0}; byProject[k].purchased+=num(x.data.grossAmount); if(x.data.status==="PAID") byProject[k].paid+=num(x.data.paidAmount||x.data.netAmount); }
       partnerRows.push({id:pt.id,type:t,name,...partnerInfo(pt),phone:pt.data.phone||"",bank:[pt.data.bankName,pt.data.accountNo,pt.data.accountName].filter(Boolean).join(" · "),projects:Object.values(byProject),purchases:ps.map(x=>({id:x.id,projectName:pname.get(x.data.projectId)||"-",date:x.data.submittedAt||x.data.createdAt||"",items:(x.data.items||[]).length,amount:x.data.grossAmount,status:x.data.status})),totals:{purchased:sum(ps,x=>x.data.grossAmount),paid:sum(ps.filter(x=>x.data.status==="PAID"),x=>x.data.paidAmount||x.data.netAmount),inProcess:sum(ps.filter(x=>x.data.status!=="PAID"),x=>x.data.grossAmount)}});
@@ -4113,7 +4144,7 @@ async function financeSummaryHandler(env,user,url) {
   // SPK yang vendornya belum terdaftar sebagai pihak → tetap direkap per nama
   const seen=new Set(partnerRows.flatMap(r=>(r.contracts||[]).map(c=>c.contractId))); const loose=new Map();
   for(const c of PO){ if(seen.has(c.id)) continue; const nm=String(c.data.vendor||c.data.partnerName||"").trim(); if(!nm) continue; const t=String(c.data.partnerType||"VENDOR").toUpperCase()==="SUBKON"?"SUBKON":"VENDOR"; const k=`${t}|${nameKey(nm)}`; if(!loose.has(k)) loose.set(k,{t,nm,list:[]}); loose.get(k).list.push(c); }
-  for(const [k,g] of loose){ const contracts=g.list.map(c=>{const value=num(c.data.contractValue||c.data.amount); const cp=PAY.filter(x=>x.data.contractId===c.id&&live(x)); const prog=Math.max(0,...cp.filter(x=>!x.data.isRetentionRelease).map(x=>num(x.data.workProgressPct))); const worked=Math.round(value*prog/100); const paidGross=sum(cp.filter(x=>x.data.status==="PAID"&&!x.data.isRetentionRelease),x=>x.data.grossAmount);
+  for(const [k,g] of loose){ const contracts=g.list.map(c=>{const value=num(c.data.contractValue||c.data.amount); const cp=(payByContract.get(String(c.id))||[]).filter(live); const prog=Math.max(0,...cp.filter(x=>!x.data.isRetentionRelease).map(x=>num(x.data.workProgressPct))); const worked=Math.round(value*prog/100); const paidGross=sum(cp.filter(x=>x.data.status==="PAID"&&!x.data.isRetentionRelease),x=>x.data.grossAmount);
       return {contractId:c.id,number:c.data.number||c.id,projectId:c.data.projectId,projectName:pname.get(c.data.projectId)||"-",description:c.data.description||"",value,progress:prog,worked,paidGross,paidNet:sum(cp.filter(x=>x.data.status==="PAID"),x=>x.data.paidAmount||x.data.netAmount),retentionHeld:0,inProcess:sum(cp.filter(x=>["SUBMITTED","OPS_APPROVED","APPROVED"].includes(x.data.status)),x=>x.data.netAmount),unpaidWorked:Math.max(0,worked-paidGross),notWorked:Math.max(0,value-worked),needsSetup:true};});
     partnerRows.push({id:`unregistered:${k}`,type:g.t,name:g.nm,unregistered:true,phone:"",bank:"",contracts,totals:{value:sum(contracts,x=>x.value),worked:sum(contracts,x=>x.worked),paid:sum(contracts,x=>x.paidNet),paidGross:sum(contracts,x=>x.paidGross),retentionHeld:0,inProcess:sum(contracts,x=>x.inProcess),unpaidWorked:sum(contracts,x=>x.unpaidWorked),notWorked:sum(contracts,x=>x.notWorked)}}); }
   // Rekap tukang (dari absensi vs upah yang diajukan/dibayar)
