@@ -1,3 +1,9 @@
+## V3.4.54 — Proyek Internal/Eksternal + filter Proyek lama
+
+- Field baru **Jenis Proyek** (`projectScope`: EKSTERNAL/INTERNAL) di form Proyek. Internal = pekerjaan untuk perusahaan dalam grup MAW; default Eksternal.
+- Tombol **"Proyek Lama & Internal"** di menu Proyek (menggantikan "Tandai Proyek Lama"): satu tabel untuk mencentang Proyek lama dan Internal sekaligus.
+- Daftar Proyek: label Internal/Eksternal dan filter cepat Semua / Eksternal / Internal / Proyek lama / Proyek berjalan.
+
 ## V3.4.53 — Arsip Dokumen per folder + riwayat versi
 
 - Menu **Dokumen** kini berbentuk arsip: pilih proyek → folder per jenis dokumen (Kontrak / SPK, Adendum, RAB Kontrak, RAB Adendum, RAB HPP, Time Schedule, DED, SPK / PO Vendor, dst.). Folder utama selalu tampil walau masih kosong.
