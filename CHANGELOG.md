@@ -1,3 +1,8 @@
+## V3.4.57 — Buka aplikasi lebih cepat
+
+- Saat membuka aplikasi, `/api/dashboard` sebelumnya diminta 3× berturut-turut; kini hasilnya dipakai bersama selama 5 detik (dibuang saat Refresh atau setelah menyimpan data).
+- Kotak "Laporan Divisi Masuk" di Dashboard memuat ringkasan saja (`?slim=1`, ±20 KB) — sebelumnya seluruh snapshot laporan QC (±340 KB). Detail lengkap dimuat saat tombol Lihat ditekan.
+
 ## V3.4.56 — Sidebar lebih simpel
 
 - Menu samping dikelompokkan: menu utama (Dashboard, Tugas Saya, Proyek, Dokumen) selalu tampil; Keuangan, Lapangan, Quality Control, Penyelesaian Proyek, Unit Grup, dan Pengaturan bisa dilipat/dibuka.
