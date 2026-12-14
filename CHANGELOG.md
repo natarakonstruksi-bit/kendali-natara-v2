@@ -1,3 +1,13 @@
+## V3.4.55 — Perbaikan "HTTP 503" (batas CPU Cloudflare) & status proyek lama
+
+- **Penyebab 503**: Dashboard, Keuangan, dan daftar kas membaca seluruh ±7.800 baris kas (hasil impor) satu per satu sehingga Worker melewati batas CPU Cloudflare ("Worker exceeded resource limits").
+  - Dashboard/ringkasan MAW: kas & dokumen kini dijumlahkan langsung di database (SQL) — hasil angka diuji identik dengan versi sebelumnya.
+  - Ringkasan Keuangan: kas dijumlahkan di SQL; pencocokan pembayaran↔SPK↔mitra memakai indeks (sebelumnya 700 mitra × 3.400 pembayaran).
+  - Daftar `cash_out`, `cash_in`, `partner_payments`, `email_outbox`, `workflow_tasks` tanpa parameter `limit` kini 300 baris terbaru.
+  - Tampilan: permintaan GET yang kena 502/503/504 dicoba ulang otomatis (maks. 3×); pesan galat lebih jelas.
+- **Proyek lama yang sudah selesai** tidak lagi kembali ke "Mobilisasi" saat Sync status (sebelumnya progress 0% di Nara membuatnya MOBILIZATION). Field baru `legacyCompleted` ("Sudah selesai"); yang tetap dicek hanya keuangan (piutang, hutang, CCO, approval) → Financial Close-Out bila masih ada.
+- Layar "Proyek Lama & Internal" punya kolom **Sudah selesai**.
+
 ## V3.4.54 — Proyek Internal/Eksternal + filter Proyek lama
 
 - Field baru **Jenis Proyek** (`projectScope`: EKSTERNAL/INTERNAL) di form Proyek. Internal = pekerjaan untuk perusahaan dalam grup MAW; default Eksternal.
