@@ -3229,11 +3229,15 @@ renderProjects=async function(...args){
     const rows=await loadCollection('projects');const trs=$$('#content table tbody tr');
     trs.forEach((tr,i)=>{const r=rows[i];if(!r||tr.querySelector('td.empty'))return;const sc=projScope(r.data);tr.dataset.scope=sc;tr.dataset.lama=r.data.legacyProject?'1':'0';
       const td=tr.querySelector('td');if(td&&!td.querySelector('.scope-pill'))td.insertAdjacentHTML('beforeend',` <span class="pill ${sc==='INTERNAL'?'blue':'green'} scope-pill">${sc==='INTERNAL'?'Internal':'Eksternal'}</span>`);});
-    const n=k=>trs.filter(tr=>!tr.querySelector('td.empty')&&k(tr)).length;
+    const n=k=>trs.filter((tr,i)=>!tr.querySelector('td.empty')&&(!state.selectedProjectId||rows[i]?.id===state.selectedProjectId)&&k(tr)).length;
     const chips=[['all','Semua',()=>true],['EKSTERNAL','Eksternal',tr=>tr.dataset.scope==='EKSTERNAL'],['INTERNAL','Internal',tr=>tr.dataset.scope==='INTERNAL'],['lama','Proyek lama',tr=>tr.dataset.lama==='1'],['baru','Proyek berjalan (bukan lama)',tr=>tr.dataset.lama!=='1']];
     const head=$('#content .card .card-head');
     if(head&&!$('#projFilter')){head.insertAdjacentHTML('afterend',`<div id="projFilter" style="display:flex;gap:6px;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line,#eef0f2)">${chips.map(([k,l,fn])=>`<button type="button" class="btn small ${k===(state.projFilter||'all')?'primary':'ghost'}" data-pf="${k}">${l} (${n(fn)})</button>`).join('')}</div>`);}
-    const apply=()=>{const fn=(chips.find(c=>c[0]===(state.projFilter||'all'))||chips[0])[2];trs.forEach(tr=>{if(!tr.querySelector('td.empty'))tr.classList.toggle('hidden',!fn(tr));});$$('[data-pf]').forEach(x=>{x.classList.toggle('primary',x.dataset.pf===(state.projFilter||'all'));x.classList.toggle('ghost',x.dataset.pf!==(state.projFilter||'all'));});};
+    // V3.4.60: bila satu proyek dipilih di filter atas, daftar hanya menampilkan proyek itu.
+    const pilih=state.selectedProjectId||'';trs.forEach((tr,i)=>{if(rows[i])tr.dataset.pid=rows[i].id;});
+    if(pilih&&!$('#projPilihNote')){const nm=(state.projects.find(x=>x.id===pilih)&&projectDisplayName(state.projects.find(x=>x.id===pilih)))||'';$('#projFilter')?.insertAdjacentHTML('afterend',`<div id="projPilihNote" class="notice blue" style="margin:10px 16px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><span>Menampilkan proyek terpilih: <b>${esc(nm)}</b></span><button type="button" class="btn small" id="projTampilSemua">Tampilkan semua proyek</button></div>`);
+      $('#projTampilSemua').onclick=async()=>{state.selectedProjectId='';const g=$('#globalProjectFilter');if(g){g.value='';g.dispatchEvent(new Event('change',{bubbles:true}));}else{state.cache.clear();await renderView();}};}
+    const apply=()=>{const fn=(chips.find(c=>c[0]===(state.projFilter||'all'))||chips[0])[2];trs.forEach(tr=>{if(!tr.querySelector('td.empty'))tr.classList.toggle('hidden',!fn(tr)||(pilih&&tr.dataset.pid!==pilih));});$$('[data-pf]').forEach(x=>{x.classList.toggle('primary',x.dataset.pf===(state.projFilter||'all'));x.classList.toggle('ghost',x.dataset.pf!==(state.projFilter||'all'));});};
     $$('[data-pf]').forEach(x=>x.onclick=()=>{state.projFilter=x.dataset.pf;apply();});apply();
   }catch(_){}
   return out;
