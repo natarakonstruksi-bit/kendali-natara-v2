@@ -1,3 +1,12 @@
+## V3.4.59 — Nilai kontrak dijabarkan: kontrak awal + adendum
+
+- `projects.contractValue` = `contractValueOriginal` (kontrak awal) + Σ `addenda[].value`, selalu dihitung server. Form Proyek kini berlabel **Nilai Kontrak Awal**; menyimpan form tidak lagi menggandakan adendum, dan `addenda` tidak bisa ditimpa dari form biasa / impor sheet.
+- Tab **Anggaran & Keuangan** proyek: kartu **Nilai Kontrak & Adendum** (kontrak awal, tiap adendum +/−, nilai kontrak saat ini) dengan tombol **+ Adendum (di luar sistem)** untuk proyek lama; Edit/Hapus adendum manual (hapus ditolak bila termin adendumnya sudah ditagih). Adendum dari CCO ditandai "CCO" dan dikelola dari menu CCO.
+- API baru `POST /api/projects/:id/addenda`, `PUT|DELETE /api/projects/:id/addenda/:aid`.
+- Setiap adendum bernilai positif (CCO maupun manual) otomatis mendapat termin client "Adendum N — judul" di Keuangan; edit adendum memperbarui termin yang belum ditagih.
+- Form termin: Sumber Adendum memilih dari daftar adendum proyek (`addendumId`); nama termin terisi otomatis dari adendum yang dipilih (sebelumnya tetap "Uang Muka").
+- Rincian "awal + adendum" tampil di Keuangan (judul Termin Pemasukan Client, ringkasan per proyek), form termin, dan form tutup CCO.
+
 ## V3.4.58 — Pemasukan Adendum
 
 - **Tutup CCO = Adendum final**: form penutupan meminta nomor adendum & nilai adendum final (bawaan nilai RAB CCO; boleh minus untuk pekerjaan kurang). Setelah ditutup:
