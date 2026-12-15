@@ -1,3 +1,7 @@
+## V3.4.60 — Daftar Proyek mengikuti proyek terpilih
+
+- Bila satu proyek dipilih di filter atas, menu Proyek hanya menampilkan proyek itu (dengan keterangan dan tombol "Tampilkan semua proyek"); angka pada filter cepat ikut menyesuaikan.
+
 ## V3.4.59 — Nilai kontrak dijabarkan: kontrak awal + adendum
 
 - `projects.contractValue` = `contractValueOriginal` (kontrak awal) + Σ `addenda[].value`, selalu dihitung server. Form Proyek kini berlabel **Nilai Kontrak Awal**; menyimpan form tidak lagi menggandakan adendum, dan `addenda` tidak bisa ditimpa dari form biasa / impor sheet.
