@@ -1,3 +1,9 @@
+## V3.4.62 — Backup Data ke Google Drive
+
+- Menu baru **Pengaturan → Backup Data** (Administrator, Direktur, Head Unit Bisnis): status backup, kapasitas database & file Cloudflare, riwayat 30 backup terakhir, tombol **Buat/Ganti kunci backup**, **Unduh backup sekarang**, dan **Pulihkan data** dari file backup (semua data atau satu proyek saja; tidak menghapus data yang dibuat setelah backup).
+- API `/api/backup/*`: manifest, ekspor per tabel bertahap (aman untuk batas CPU), daftar & unduh file R2, isi file R2 yang hilang (tidak pernah menimpa), laporan dari skrip, pulihkan per 50 baris. Kunci backup hanya disimpan dalam bentuk hash; tabel sesi/login tidak ikut dibackup.
+- Skrip Google Apps Script `apps-script/backup-kendali/Kode.gs`: backup harian ±01.00 WITA ke folder "Backup KENDALI" (database JSON + salinan semua dokumen/foto, hanya yang baru), menyimpan 30 backup harian + 12 bulanan, menyusulkan file tiap jam bila belum selesai, dan `pulihkanFile` untuk mengembalikan file yang hilang.
+
 ## V3.4.61 — Lebih mudah dipakai (tanpa mengurangi fitur)
 
 - **Beranda** (halaman pertama setelah login, juga di navigasi bawah HP): sapaan, jumlah tugas & yang lewat batas waktu, daftar "Yang perlu Anda kerjakan" (urut batas waktu, tombol Buka langsung ke modul), **pintasan kerja sesuai jabatan** (Site Manager, Finance, QC, QS, Drafter, Admin Teknik, Admin Logistik, Head of Operational, Head of Engineering, pimpinan), dan kartu proyek berjalan. Dashboard Proyek tetap ada di menu.
