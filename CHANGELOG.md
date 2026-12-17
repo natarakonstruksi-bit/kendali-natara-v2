@@ -1,3 +1,10 @@
+## V3.4.61 — Lebih mudah dipakai (tanpa mengurangi fitur)
+
+- **Beranda** (halaman pertama setelah login, juga di navigasi bawah HP): sapaan, jumlah tugas & yang lewat batas waktu, daftar "Yang perlu Anda kerjakan" (urut batas waktu, tombol Buka langsung ke modul), **pintasan kerja sesuai jabatan** (Site Manager, Finance, QC, QS, Drafter, Admin Teknik, Admin Logistik, Head of Operational, Head of Engineering, pimpinan), dan kartu proyek berjalan. Dashboard Proyek tetap ada di menu.
+- **Status dalam bahasa sehari-hari** di semua tabel (IN PROGRESS → Berjalan, CLOSED → Selesai, SETUP → Persiapan, FINANCIAL_CLOSE → Penyelesaian keuangan, dll.); kode aslinya tetap muncul saat kursor diarahkan. Data & API tidak berubah.
+- **Nama menu lebih jelas** + penjelasan singkatan saat kursor diarahkan: QS → Volume Pekerjaan (QS), QC → Pemeriksaan Mutu (QC), CCO → Pekerjaan Tambah/Kurang, PR/Vendor → Pembelian & Vendor, Close-Out → Serah Terima & Penutupan, As-Built → Gambar As-Built.
+- Tombol Hapus di tabel dibuat garis (tidak merah penuh) untuk mengurangi salah klik.
+
 ## V3.4.60 — Daftar Proyek mengikuti proyek terpilih
 
 - Bila satu proyek dipilih di filter atas, menu Proyek hanya menampilkan proyek itu (dengan keterangan dan tombol "Tampilkan semua proyek"); angka pada filter cepat ikut menyesuaikan.
