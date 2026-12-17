@@ -7,7 +7,7 @@ const $$ = (s, root=document) => { const r=resolveDomRoot(root); return r ? [...
 if(globalThis.KENDALI_TEST_MODE) globalThis.__kendaliDom={resolveDomRoot,$,$$};
 
 const state = {
-  user:null, access:null, view:'dashboard', projects:[], employees:[], dashboard:null,
+  user:null, access:null, view:'beranda', projects:[], employees:[], dashboard:null,
   selectedProjectId:'', cache:new Map(), modal:null, confirmResolve:null
 };
 
@@ -186,7 +186,7 @@ async function enterApp(me){
   state.navClicked='';applyRoleNavigation();await fullRefresh();
   // V3.4.19: link dari email (?view=tasks) langsung membuka menu terkait.
   let linked='';try{linked=new URLSearchParams(location.search).get('view')||'';if(linked)history.replaceState(null,'',location.pathname);}catch{}
-  const preferred=linked&&canView(linked)?linked:state.navClicked&&canView(state.navClicked)?state.navClicked:(canView('dashboard')?'dashboard':(state.access.views?.[0]||'projects'));setView(preferred);
+  const preferred=linked&&canView(linked)?linked:state.navClicked&&canView(state.navClicked)?state.navClicked:'beranda';setView(preferred);
 }
 function applyRoleNavigation(){
   $$('#nav [data-view]').forEach(b=>b.classList.toggle('hidden',!canView(b.dataset.view)));
@@ -2448,13 +2448,13 @@ const MOBILE_FAV={
 };
 const MOBILE_LABEL={dashboard:['▦','Beranda'],tasks:['✓','Tugas'],projects:['▣','Proyek'],finance:['Rp','Keuangan'],payments:['⇄','Bayar'],
   directory:['☷','Mitra'],fund_requests:['↗','Dana'],progress:['⌁','Progress'],opname:['▤','QS'],asbuilt:['▥','As-Built'],qc:['✓','QC'],
-  qc_archive:['▤','Arsip QC'],cco:['±','CCO'],procurement:['◫','PR'],material:['▦','Material'],tajama:['◩','TAJAMA'],ati:['♜','ATI'],documents:['⌑','Dokumen'],flow:['→','Alur'],
+  beranda:['⌂','Beranda'],qc_archive:['▤','Arsip QC'],cco:['±','CCO'],procurement:['◫','PR'],material:['▦','Material'],tajama:['◩','TAJAMA'],ati:['♜','ATI'],documents:['⌑','Dokumen'],flow:['→','Alur'],
   closeout:['●','Close-Out'],employees:['♙','Karyawan'],master:['⚙','Master'],audit:['☰','Audit'],public_info:['◎','Publik']};
 function mobileNavVisible(v){const b=document.querySelector(`#nav [data-view="${v}"]`);return Boolean(b&&!b.classList.contains('hidden')&&b.style.display!=='none'&&canView(v));}
 function mobileBuildBottomNav(){
   const app=$('#app');if(!app||!state.access)return;
   const role=state.access.roleKey||'';
-  let views=['dashboard','tasks',...(MOBILE_FAV[role]||[])].filter(mobileNavVisible);
+  let views=['beranda','tasks',...(MOBILE_FAV[role]||[])].filter(mobileNavVisible);
   if(views.length<4){const extra=$$('#nav .nav-item').map(b=>b.dataset.view).filter(v=>v&&!views.includes(v)&&mobileNavVisible(v));views=[...views,...extra].slice(0,4);}
   views=[...new Set(views)].slice(0,4);
   const key=role+'|'+views.join(',');
@@ -3322,3 +3322,87 @@ openRecordForm=function(collection,row=null,preset={}){
     const out=v3459OpenRecordForm(collection,row,preset);try{const inp=$('#modalForm [name="contractValue"]');if(inp)inp.insertAdjacentHTML('afterend',`<span class="field-help">+ ${r.list.length} adendum ${fmtRp(r.jumlah)} → nilai kontrak saat ini ${fmtRp(r.total)}. Adendum diatur di tab Anggaran proyek.</span>`);}catch(_){}return out;}
   return v3459OpenRecordForm(collection,row,preset);
 };
+
+
+/* ========================================================================== */
+/* NARA SYSTEM V3.4.61 — Lebih mudah dipakai, tanpa mengurangi fitur          */
+/*  1. Beranda per jabatan: tugas yang menunggu, pintasan kerja, proyek saya.  */
+/*  2. Status & istilah dalam bahasa sehari-hari (kode asli tetap di tooltip). */
+/*  3. Nama menu lebih jelas + penjelasan singkatan saat kursor diarahkan.     */
+/* ========================================================================== */
+canView=function(v){return v==='beranda'||Boolean(state.access?.views?.includes(v));};
+TITLES.beranda=['Beranda','Apa yang perlu Anda kerjakan hari ini.'];
+
+/* --- 2. Status dalam bahasa sehari-hari --- */
+const STATUS_ID={'IN PROGRESS':'Berjalan','ON PROGRESS':'Berjalan','IN_PROGRESS':'Sedang dikerjakan','CLOSED':'Selesai','DONE':'Selesai','COMPLETED':'Selesai','SETUP':'Persiapan','PRECON':'Pra-konstruksi','MOBILIZATION':'Mobilisasi','EXECUTION':'Pelaksanaan','ON HOLD':'Ditunda','ON_HOLD':'Ditunda','PHO':'Serah terima pertama (PHO)','RETENTION':'Masa pemeliharaan','FHO':'Serah terima akhir (FHO)','FINANCIAL_CLOSE':'Penyelesaian keuangan','OPEN':'Terbuka','PLANNED':'Direncanakan','DRAFT':'Draf','SUBMITTED':'Diajukan','APPROVED':'Disetujui','REJECTED':'Ditolak','RETURNED':'Dikembalikan','CANCELLED':'Dibatalkan','PAID':'Lunas','PARTIAL':'Dibayar sebagian','PENDING':'Menunggu','VERIFIED':'Terverifikasi','BILLED':'Sudah ditagih','INVOICED':'Sudah ditagih','RECEIVED':'Diterima','ORDERED':'Dipesan','REVISION REQUIRED':'Perlu revisi','READY FOR APPROVAL':'Siap disetujui','WAITING QC CHECK':'Menunggu cek QC','WAIT_OPS':'Menunggu Operasional','SPK_CREATED':'SPK dibuat','ACTIVE':'Aktif','INACTIVE':'Nonaktif','OVERDUE':'Terlambat','CRITICAL':'Kritis','HIGH':'Tinggi','MEDIUM':'Sedang','LOW':'Rendah','ON TRACK':'Sesuai jadwal','DELAY':'Terlambat','DELAYED':'Terlambat','AT RISK':'Berisiko'};
+const labelStatus=s=>{const k=String(s||'').trim().toUpperCase();return STATUS_ID[k]||STATUS_ID[k.replace(/_/g,' ')]||s;};
+statusPill=function(s){const l=labelStatus(s);return `<span class="pill ${statusColor(s)}"${l!==s?` title="${esc(s)}"`:''}>${esc(l||'-')}</span>`;};
+// Pill yang dibuat langsung (tanpa statusPill) ikut diterjemahkan.
+(function(){try{const c=document.getElementById('content');if(!c||typeof MutationObserver==='undefined')return;
+  const ubah=root=>root.querySelectorAll?.('.pill').forEach(p=>{if(p.dataset.idn||p.children.length)return;const t=p.textContent.trim();const l=labelStatus(t);if(l&&l!==t){p.textContent=l;p.title=t;}p.dataset.idn='1';});
+  new MutationObserver(ms=>{for(const m of ms)m.addedNodes.forEach(n=>{if(n.nodeType===1){if(n.classList?.contains('pill'))ubah(n.parentNode||n);else ubah(n);}});}).observe(c,{childList:true,subtree:true});}catch(_){}})();
+
+/* --- 3. Nama menu lebih jelas + penjelasan singkatan --- */
+(function(){try{const nav=document.getElementById('nav');if(!nav)return;
+  const MENU={beranda:['⌂','Beranda','Ringkasan pekerjaan Anda hari ini'],dashboard:['▦','Dashboard Proyek','Grafik rencana vs realisasi semua proyek'],opname:['▤','Volume Pekerjaan (QS)','QS = Quantity Surveyor: volume RAB vs volume terpasang'],asbuilt:['▥','Gambar As-Built','Gambar sesuai kondisi terpasang di lapangan'],qc:['✓','Pemeriksaan Mutu (QC)','QC = Quality Control: inspeksi & temuan mutu'],qc_archive:['▤','Arsip Laporan QC','Laporan QC mingguan/bulanan'],cco:['±','Pekerjaan Tambah/Kurang','CCO = Contract Change Order → menjadi Adendum kontrak'],procurement:['◫','Pembelian & Vendor','PR = Permintaan pembelian, pilih vendor, SPK/PO'],material:['▦','Permintaan Material','Permintaan material dari lapangan'],flow:['→','Alur Proyek','Tahapan proyek dari persiapan sampai selesai'],closeout:['●','Serah Terima & Penutupan','PHO/FHO (serah terima), retensi, dan penutupan keuangan'],fund_requests:['↗','Pengajuan Dana','Kas kecil / operasional'],directory:['☷','Database Mitra','Vendor, subkon, mandor, tukang'],payments:['⇄','Pembayaran Proyek','Tagihan client & pembayaran ke mitra']};
+  if(!nav.querySelector('[data-view="beranda"]')){const b=document.createElement('button');b.className='nav-item';b.dataset.view='beranda';b.textContent='⌂ Beranda';b.onclick=()=>{state.navClicked='beranda';setView('beranda');};
+    const ut=nav.querySelector('.nav-group-utama .nav-group-body')||nav;ut.insertBefore(b,ut.firstChild);}
+  for(const [v,[ic,label,tip]] of Object.entries(MENU)){const b=nav.querySelector(`[data-view="${v}"]`);if(!b)continue;const badge=b.querySelector('.task-badge');b.textContent=`${ic} ${label}`;if(badge)b.appendChild(badge);b.title=tip;if(TITLES[v]&&v!=='beranda')TITLES[v]=[label,TITLES[v][1]];}
+}catch(e){console.warn('menu',e);}})();
+
+/* --- 1. Beranda per jabatan --- */
+const PINTASAN={
+  site_manager:[['progress','Isi laporan progress','Harian / mingguan'],['qc','Tindak lanjut temuan QC','Kirim foto perbaikan'],['material','Minta material','Ke Admin Logistik'],['documents','Dokumen proyek','Kontrak, RAB, gambar']],
+  finance:[['finance','Keuangan proyek','Termin, kas masuk & keluar'],['payments','Pembayaran','Tagihan client & bayar mitra'],['fund_requests','Pengajuan dana','Verifikasi & bayar'],['directory','Database mitra','Rekening vendor/tukang']],
+  qc:[['qc','Inspeksi QC','Catat & terbitkan temuan'],['qc_archive','Laporan QC','Mingguan / bulanan'],['documents','Gambar & dokumen','Acuan pemeriksaan']],
+  koordinator_supporting:[['qc','Inspeksi QC','Catat & terbitkan temuan'],['qc_archive','Laporan QC','Mingguan / bulanan'],['documents','Dokumen','Arsip proyek']],
+  qs:[['opname','Volume pekerjaan','RAB vs terpasang'],['cco','Pekerjaan tambah/kurang','Hitung CCO'],['documents','RAB & gambar','Arsip proyek']],
+  drafter:[['asbuilt','Gambar as-built','Unggah per disiplin'],['documents','Dokumen','Gambar kerja']],
+  admin_teknik:[['procurement','Pembelian & vendor','Buat SPK / PO'],['cco','Pekerjaan tambah/kurang','Adendum'],['documents','Dokumen','Kontrak, RAB, adendum']],
+  admin_logistik:[['material','Permintaan material','Proses permintaan lapangan'],['procurement','Pembelian','PR / PO'],['fund_requests','Pengajuan dana','Kas operasional']],
+  manager_operasional:[['progress','Review progress','Setujui laporan lapangan'],['procurement','Pilih vendor','PR dari Site Manager'],['fund_requests','Pengajuan dana','Persetujuan'],['projects','Proyek','Semua proyek berjalan']],
+  koordinator_engineering:[['opname','Volume pekerjaan','Review QS'],['asbuilt','As-built','Approval gambar'],['cco','Pekerjaan tambah/kurang','Review CCO']],
+  _pimpinan:[['dashboard','Dashboard proyek','Rencana vs realisasi'],['finance','Keuangan','Uang masuk & keluar'],['projects','Proyek','Status semua proyek'],['payments','Pembayaran','Yang menunggu persetujuan']]
+};
+async function renderBeranda(){
+  const role=state.access?.roleKey||'';const pimpinan=['administrator','direktur','head_unit_bisnis'].includes(role);
+  let tugas=[];try{tugas=((await api('/api/tasks/my')).rows||[]).filter(x=>['OPEN','IN_PROGRESS'].includes(String(x.data.status||'').toUpperCase()));}catch(_){}
+  const telat=tugas.filter(t=>t.data.dueDate&&String(t.data.dueDate).slice(0,10)<new Date().toISOString().slice(0,10));
+  const urut=[...tugas].sort((a,b)=>String(a.data.dueDate||'9').localeCompare(String(b.data.dueDate||'9')));
+  const pin=(PINTASAN[role]||(pimpinan?PINTASAN._pimpinan:null)||(state.access?.views||[]).filter(v=>!['dashboard','tasks','beranda'].includes(v)).slice(0,4).map(v=>[v,TITLES[v]?.[0]||v,TITLES[v]?.[1]||''])).filter(([v])=>canView(v));
+  const dproj=(state.dashboard?.projects||[]);const evalOf=id=>dproj.find(x=>x.id===id||x.projectId===id)||{};
+  const aktif=state.projects.filter(p=>!['CLOSED','DONE'].includes(String(p.data.status||'').toUpperCase())&&!p.data.legacyCompleted).sort((a,b)=>(a.data.legacyProject?1:0)-(b.data.legacyProject?1:0)||String(b.updated_at||b.data.updatedAt||'').localeCompare(String(a.updated_at||a.data.updatedAt||'')));
+  const jam=new Date().getHours();const salam=jam<11?'Selamat pagi':jam<15?'Selamat siang':jam<18?'Selamat sore':'Selamat malam';
+  const tgl=new Date().toLocaleDateString('id-ID',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+  const barisTugas=urut.slice(0,6).map(t=>{const d=t.data||{};const lewat=telat.includes(t);return `<div class="bd-task"><div><b>${esc(d.title||'Tugas')}</b><div class="tiny muted">${esc(d.projectId?projectName(d.projectId):'')}${d.waitingFor?` · ${esc(d.waitingFor)}`:''}${d.dueDate?` · <span class="${lewat?'text-danger':''}">batas ${esc(fmtDate(d.dueDate))}${lewat?' (lewat)':''}</span>`:''}</div></div><button class="btn small primary" data-bd-task="${esc(t.id)}">Buka</button></div>`;}).join('');
+  const kartuProyek=aktif.slice(0,8).map(p=>{const e=evalOf(p.id);const prog=num(e.metrics?.progress??e.progress??e.actual??0);return `<button type="button" class="bd-proj" data-open-project="${esc(p.id)}"><b>${esc(projectDisplayName(p))}</b><span class="tiny muted">${esc(p.data.client||'')}</span><span class="bd-bar"><i style="width:${Math.max(0,Math.min(100,prog))}%"></i></span><span class="tiny">${fmtNum(prog,0)}% · ${esc(labelStatus(e.evaluatedStatus||p.data.status||''))}</span></button>`;}).join('');
+  $('#content').innerHTML=`<style>
+.bd-hero{display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap;margin-bottom:16px}.bd-hero h2{margin:0;font-size:22px}.bd-hero p{margin:4px 0 0;color:var(--muted,#6b7280)}
+.bd-grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:16px}@media(max-width:900px){.bd-grid{grid-template-columns:1fr}}
+.bd-task{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 16px;border-top:1px solid var(--line,#eef0f2)}
+.bd-quick{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;padding:16px}
+.bd-q{display:flex;flex-direction:column;gap:2px;text-align:left;padding:14px;border:1px solid var(--line,#e3e6ea);border-radius:12px;background:var(--card,#fff);cursor:pointer;font:inherit;color:inherit;min-height:74px}.bd-q:hover{border-color:var(--primary,#c0502a)}.bd-q b{font-size:14px}
+.bd-projs{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px;padding:16px}
+.bd-proj{display:flex;flex-direction:column;gap:4px;text-align:left;padding:12px;border:1px solid var(--line,#e3e6ea);border-radius:12px;background:var(--card,#fff);cursor:pointer;font:inherit;color:inherit}.bd-proj:hover{border-color:var(--primary,#c0502a)}
+.bd-bar{height:6px;border-radius:4px;background:#eef0f2;overflow:hidden}.bd-bar i{display:block;height:100%;background:var(--primary,#c0502a)}
+@media(max-width:600px){.bd-quick{grid-template-columns:1fr 1fr}.bd-q{min-height:64px}}</style>
+  <div class="bd-hero"><div><h2>${salam}, ${esc(currentUserName())}</h2><p>${esc(tgl)} · ${esc(currentRoleLabel())}</p></div></div>
+  <div class="kpis">${kpi('Tugas menunggu Anda',tugas.length,'blue')}${kpi('Lewat batas waktu',telat.length,telat.length?'red':'green')}${kpi('Proyek berjalan',aktif.length,'purple')}</div>
+  <div class="bd-grid">
+    <div class="card"><div class="card-head"><div><h3>Yang perlu Anda kerjakan</h3><p>${tugas.length?'Diurutkan dari batas waktu terdekat.':'Tidak ada tugas yang menunggu Anda. 👍'}</p></div><button class="btn small ghost" id="bdAllTasks">Semua tugas →</button></div>${barisTugas||'<div class="empty" style="padding:16px">Semua beres.</div>'}${tugas.length>6?`<div class="tiny muted" style="padding:10px 16px">+${tugas.length-6} tugas lain di Tugas Saya.</div>`:''}</div>
+    <div class="card"><div class="card-head"><div><h3>Pintasan kerja</h3><p>Menu yang paling sering Anda pakai.</p></div></div><div class="bd-quick">${pin.map(([v,l,h])=>`<button type="button" class="bd-q" data-bd-view="${esc(v)}"><b>${esc(l)}</b><span class="tiny muted">${esc(h)}</span></button>`).join('')||'<div class="muted">—</div>'}</div></div>
+  </div>
+  ${aktif.length?`<div class="card"><div class="card-head"><div><h3>${assignedProjectScope()?'Proyek Anda':'Proyek berjalan'}</h3><p>Klik untuk membuka semua data proyek dalam satu halaman.</p></div>${canView('projects')?'<button class="btn small ghost" id="bdAllProj">Semua proyek →</button>':''}</div><div class="bd-projs">${kartuProyek}</div>${aktif.length>8?`<div class="tiny muted" style="padding:0 16px 12px">+${aktif.length-8} proyek lain.</div>`:''}</div>`:''}`;
+  $$('[data-bd-task]').forEach(b=>b.onclick=()=>v34OpenTask(tugas.find(t=>t.id===b.dataset.bdTask)));
+  $$('[data-bd-view]').forEach(b=>b.onclick=()=>setView(b.dataset.bdView));
+  if($('#bdAllTasks'))$('#bdAllTasks').onclick=()=>setView('tasks');if($('#bdAllProj'))$('#bdAllProj').onclick=()=>setView('projects');
+}
+const v3461PrevRenderView=renderView;
+renderView=async function(...args){
+  if(state.view!=='beranda')return v3461PrevRenderView(...args);
+  const meta=TITLES.beranda;$('#pageTitle').textContent=meta[0];$('#pageSubtitle').textContent=meta[1];$('#content').innerHTML='<div class="loading"><div class="spinner"></div>Memuat…</div>';
+  try{await renderBeranda();}catch(err){$('#content').innerHTML=`<div class="card"><div class="card-body"><b>Terjadi kendala</b><p class="muted">${esc(err.message)}</p></div></div>`;}
+};
+
+/* V3.4.61: tombol Hapus di tabel tidak lagi merah penuh (mengurangi salah klik); tetap merah saat diarahkan. */
+(function(){try{if(!document.head||document.getElementById('v3461css'))return;const st=document.createElement('style');st.id='v3461css';st.textContent='.table .btn.danger{background:transparent;color:#b42318;border:1px solid #f1c0bb}.table .btn.danger:hover{background:#b42318;color:#fff}';document.head.appendChild(st);}catch(_){}})();
