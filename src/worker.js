@@ -4968,7 +4968,8 @@ async function backupRouter(request,env,url){
       if(!obj)return json({ok:false,message:"File tidak ditemukan."},404);
       // Dikirim utuh (bukan streaming) dengan Content-Length — UrlFetchApp Google sering gagal pada respons bertahap.
       const buf=await obj.arrayBuffer();
-      return new Response(buf,{headers:{"content-type":obj.httpMetadata?.contentType||"application/octet-stream","content-length":String(buf.byteLength),"cache-control":"no-store"}});
+      // Jenis dikirim sebagai octet-stream (UrlFetchApp menolak mis. image/heic); jenis asli di header X-Tipe-Asli.
+      return new Response(buf,{headers:{"content-type":"application/octet-stream","x-tipe-asli":obj.httpMetadata?.contentType||"application/octet-stream","content-length":String(buf.byteLength),"cache-control":"no-store"}});
     }
     if(path==="/api/backup/file"&&request.method==="PUT"){
       // Hanya mengisi file yang HILANG di Cloudflare. File yang masih ada tidak pernah ditimpa.
