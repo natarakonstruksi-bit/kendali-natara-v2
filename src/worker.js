@@ -29,7 +29,7 @@ async function verifikasiTiketSipatuo(token, secret, kodeUnit, { toleransiDetik 
 }
 // ---- SIPATUO-SSO-VERIFY:END ----
 
-const APP_VERSION = "APP-V3.4.61";
+const APP_VERSION = "APP-V3.4.62";
 const SERVICE_NAME = "Nara System";
 const SESSION_COOKIE = "kendali_session";
 const SESSION_TTL_SEC = 12 * 60 * 60;
@@ -4482,6 +4482,7 @@ async function handleRequest(request, env) {
     const path = url.pathname;
 
     if (request.method === "OPTIONS") return new Response(null,{status:204});
+    if (path.startsWith("/api/backup/")) return backupRouter(request,env,url);
     if (path === "/app-build.json") return json({ok:true,appVersion:APP_VERSION,service:SERVICE_NAME,architecture:"worker+d1+r2+assets",workflow:"v3.4.46-permintaan-gambar-daarp"});
     if (path === "/api/health") return diagnostics(env);
     if ((path === "/info" || path === "/public" || path === "/informasi") && request.method === "GET") return servePublicPortal(request,env);
@@ -4921,4 +4922,90 @@ async function asBuiltActionHandler(request,env,user,id){
     d.status="REVISION REQUIRED"; d.returnReason=String(body.notes||"Perlu revisi As-Built"); d.returnedAt=new Date().toISOString(); d.returnedByUserId=user.id;
   } else return json({ok:false,message:"Action As-Built tidak dikenal."},400);
   const out=await upsertRecord(env,"as_built_progress",id,d,user); await syncWorkflowTask(env,"as_built_progress",id,d,user); await audit(env,user,"AS_BUILT_ACTION","as_built_progress",id,d.projectId||"",{action,from:old,to:d.status}); return json({ok:true,row:out});
+}
+
+/* ========================================================================== */
+/* NARA SYSTEM V3.4.62 — Backup ke Google Drive                               */
+/* Google Apps Script milik perusahaan menarik data setiap malam memakai      */
+/* "kunci backup" (dibuat Admin di menu Backup Data; yang disimpan hanya      */
+/* hash-nya). Data diambil bertahap per tabel supaya tidak melewati batas CPU */
+/* Cloudflare. Pemulihan dilakukan Admin dari file backup, tanpa menghapus.   */
+/* ========================================================================== */
+const BACKUP_SKIP_TABLES=new Set(["app_sessions","app_login_attempts","sso_tiket_terpakai","backup_meta","d1_migrations","_cf_KV","_cf_METADATA","sqlite_sequence"]);
+async function backupMetaEnsure(env){await env.DB.prepare(`CREATE TABLE IF NOT EXISTS backup_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`).run();}
+async function backupMetaGet(env,k){try{const r=await env.DB.prepare(`SELECT v FROM backup_meta WHERE k=?`).bind(k).first();return r?safeJsonParse(r.v,null):null;}catch{return null;}}
+async function backupMetaSet(env,k,v){await backupMetaEnsure(env);await env.DB.prepare(`INSERT INTO backup_meta(k,v,updated_at) VALUES(?,?,CURRENT_TIMESTAMP) ON CONFLICT(k) DO UPDATE SET v=excluded.v, updated_at=CURRENT_TIMESTAMP`).bind(k,JSON.stringify(v)).run();}
+async function backupTables(env){const r=await env.DB.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name`).all();return (r.results||[]).map(x=>x.name).filter(n=>!BACKUP_SKIP_TABLES.has(n));}
+async function backupKeyOk(request,env){
+  const h=request.headers.get("authorization")||"";const m=h.match(/^Bearer\s+(.{20,200})$/i);if(!m)return false;
+  const meta=await backupMetaGet(env,"key");if(!meta?.hash)return false;
+  return (await sha256Hex(m[1].trim()))===meta.hash;
+}
+async function backupRouter(request,env,url){
+  const path=url.pathname;const viaKey=await backupKeyOk(request,env);
+  let user=null;
+  if(!viaKey){const auth=await authenticate(request,env);if(!auth.ok)return authFailure(auth);if(!isTopRole(auth.user))return json({ok:false,message:"Backup data hanya untuk Administrator/Direktur/Head Unit Bisnis."},403);user=auth.user;}
+  try{
+    if(path==="/api/backup/manifest"&&request.method==="GET"){
+      const tables=await backupTables(env);const out=[];
+      for(const t of tables){const c=await env.DB.prepare(`SELECT COUNT(*) AS n FROM "${t}"`).first();out.push({table:t,rows:Number(c?.n||0)});}
+      return json({ok:true,app:"KENDALI",appVersion:APP_VERSION,createdAt:new Date().toISOString(),tables:out});
+    }
+    if(path==="/api/backup/rows"&&request.method==="GET"){
+      const t=url.searchParams.get("table")||"";if(!(await backupTables(env)).includes(t))return json({ok:false,message:"Tabel tidak dikenal."},400);
+      const after=Number(url.searchParams.get("after")||0)||0;const limit=Math.max(1,Math.min(1000,Number(url.searchParams.get("limit")||300)||300));
+      const r=await env.DB.prepare(`SELECT rowid AS __rowid, * FROM "${t}" WHERE rowid > ? ORDER BY rowid LIMIT ?`).bind(after,limit).all();
+      const rows=r.results||[];const cols=rows.length?Object.keys(rows[0]).filter(c=>c!=="__rowid"):[];
+      return json({ok:true,table:t,columns:cols,rows:rows.map(x=>cols.map(c=>x[c])),next:rows.length===limit?rows[rows.length-1].__rowid:null});
+    }
+    if(path==="/api/backup/files"&&request.method==="GET"){
+      if(!env.FILES)return json({ok:true,files:[],cursor:null});
+      const l=await env.FILES.list({cursor:url.searchParams.get("cursor")||undefined,limit:500});
+      return json({ok:true,files:(l.objects||[]).map(o=>({key:o.key,size:o.size,uploaded:o.uploaded})),cursor:l.truncated?l.cursor:null});
+    }
+    if(path==="/api/backup/file"&&request.method==="GET"){
+      const key=url.searchParams.get("key")||"";const obj=key&&env.FILES?await env.FILES.get(key):null;
+      if(!obj)return json({ok:false,message:"File tidak ditemukan."},404);
+      return new Response(obj.body,{headers:{"content-type":obj.httpMetadata?.contentType||"application/octet-stream","cache-control":"no-store"}});
+    }
+    if(path==="/api/backup/file"&&request.method==="PUT"){
+      // Hanya mengisi file yang HILANG di Cloudflare. File yang masih ada tidak pernah ditimpa.
+      const key=url.searchParams.get("key")||"";if(!key||!env.FILES)return json({ok:false,message:"Key kosong."},400);
+      if(await env.FILES.head(key))return json({ok:true,skipped:true});
+      await env.FILES.put(key,request.body,{httpMetadata:{contentType:request.headers.get("content-type")||"application/octet-stream"},customMetadata:{source:"BACKUP-RESTORE"}});
+      return json({ok:true,restored:true});
+    }
+    if(path==="/api/backup/laporan"&&request.method==="POST"){
+      if(!viaKey)return json({ok:false,message:"Laporan hanya dari skrip backup."},403);
+      const b=await parseJson(request)||{};const rec={ok:b.ok!==false,at:new Date().toISOString(),file:String(b.file||"").slice(0,200),folderUrl:String(b.folderUrl||"").slice(0,300),rows:Number(b.rows||0),tables:Number(b.tables||0),fileCount:Number(b.fileCount||0),fileBytes:Number(b.fileBytes||0),newFiles:Number(b.newFiles||0),pendingFiles:Number(b.pendingFiles||0),seconds:Number(b.seconds||0),error:String(b.error||"").slice(0,500)};
+      await backupMetaSet(env,"last",rec);const hist=(await backupMetaGet(env,"history"))||[];hist.unshift(rec);await backupMetaSet(env,"history",hist.slice(0,60));
+      return json({ok:true});
+    }
+    if(viaKey)return json({ok:false,message:"Tidak diizinkan."},403);
+    /* ----- di bawah ini hanya untuk Admin yang login ----- */
+    if(path==="/api/backup/status"&&request.method==="GET"){
+      const key=await backupMetaGet(env,"key");const ping=await env.DB.prepare(`SELECT 1 AS x`).run();
+      return json({ok:true,hasKey:Boolean(key?.hash),keyCreatedAt:key?.createdAt||null,keyCreatedBy:key?.createdBy||"",last:await backupMetaGet(env,"last"),history:((await backupMetaGet(env,"history"))||[]).slice(0,30),dbBytes:Number(ping?.meta?.size_after||0),limits:{dbBytes:500*1024*1024,filesBytes:10*1024*1024*1024}});
+    }
+    if(path==="/api/backup/key"&&request.method==="POST"){
+      const raw=new Uint8Array(32);crypto.getRandomValues(raw);const key="nkb_"+[...raw].map(x=>x.toString(16).padStart(2,"0")).join("");
+      await backupMetaSet(env,"key",{hash:await sha256Hex(key),createdAt:new Date().toISOString(),createdBy:user.fullName||user.name||user.username||user.id});
+      await audit(env,user,"BACKUP_KEY_CREATE","backup","key","",{});
+      return json({ok:true,key});
+    }
+    if(path==="/api/backup/pulihkan"&&request.method==="POST"){
+      const b=await parseJson(request)||{};const t=String(b.table||"");
+      if(!(await backupTables(env)).includes(t))return json({ok:false,message:`Tabel ${t} tidak ada di database.`},400);
+      const info=await env.DB.prepare(`PRAGMA table_info("${t}")`).all();const ada=new Set((info.results||[]).map(x=>x.name));
+      const cols=(Array.isArray(b.columns)?b.columns:[]).map(String);const pakai=cols.map((c,i)=>[c,i]).filter(([c])=>ada.has(c));
+      if(!pakai.length)return json({ok:false,message:"Kolom backup tidak cocok."},400);
+      const rows=(Array.isArray(b.rows)?b.rows:[]).slice(0,100);
+      const sql=`INSERT OR REPLACE INTO "${t}" (${pakai.map(([c])=>`"${c}"`).join(",")}) VALUES (${pakai.map(()=>"?").join(",")})`;
+      const st=rows.map(r=>env.DB.prepare(sql).bind(...pakai.map(([,i])=>r[i]===undefined?null:r[i])));
+      if(st.length)await env.DB.batch(st);
+      if(b.first)await audit(env,user,"BACKUP_RESTORE","backup",t,String(b.projectId||""),{file:String(b.file||"").slice(0,200),scope:b.projectId?"proyek":"semua"});
+      return json({ok:true,written:st.length});
+    }
+    return json({ok:false,message:"Rute backup tidak dikenal."},404);
+  }catch(e){return json({ok:false,message:"Backup gagal: "+(e?.message||e)},500);}
 }
