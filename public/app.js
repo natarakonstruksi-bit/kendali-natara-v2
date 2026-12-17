@@ -3406,3 +3406,122 @@ renderView=async function(...args){
 
 /* V3.4.61: tombol Hapus di tabel tidak lagi merah penuh (mengurangi salah klik); tetap merah saat diarahkan. */
 (function(){try{if(!document.head||document.getElementById('v3461css'))return;const st=document.createElement('style');st.id='v3461css';st.textContent='.table .btn.danger{background:transparent;color:#b42318;border:1px solid #f1c0bb}.table .btn.danger:hover{background:#b42318;color:#fff}';document.head.appendChild(st);}catch(_){}})();
+
+/* ========================================================================== */
+/* NARA SYSTEM V3.4.62 — Backup Data ke Google Drive + Pulihkan               */
+/* Hanya Administrator / Direktur / Head Unit Bisnis.                         */
+/* ========================================================================== */
+const BK_ROLES=['administrator','direktur','head_unit_bisnis'];
+const bkBoleh=()=>BK_ROLES.includes(state.access?.roleKey||'');
+{const v3462CanView=canView;canView=function(v){return v==='backup'?bkBoleh():v3462CanView(v);};}
+TITLES.backup=['Backup Data','Salinan otomatis semua data KENDALI ke Google Drive, dan pemulihan bila diperlukan.'];
+(function(){try{const nav=document.getElementById('nav');if(!nav||nav.querySelector('[data-view="backup"]'))return;
+  const b=document.createElement('button');b.className='nav-item';b.dataset.view='backup';b.textContent='⛁ Backup Data';b.title='Backup otomatis ke Google Drive & pemulihan data';
+  b.onclick=()=>{state.navClicked='backup';setView('backup');};
+  const g=nav.querySelector('.nav-group[data-g="atur"] .nav-group-body')||nav;g.appendChild(b);
+  const sinkron=()=>{const ok=bkBoleh();if(b.classList.contains('hidden')===ok)b.classList.toggle('hidden',!ok);const g2=b.closest('.nav-group');if(g2&&ok&&g2.style.display==='none')g2.style.display='';};
+  sinkron();setInterval(sinkron,1500);
+}catch(e){console.warn('nav backup',e);}})();
+const bkUkuran=n=>{n=Number(n||0);if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB';};
+const bkWaktu=v=>{if(!v)return '-';const d=new Date(v);return Number.isNaN(d.getTime())?esc(v):d.toLocaleString('id-ID',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});};
+function bkBar(pakai,batas){const p=batas?Math.min(100,pakai/batas*100):0;const warna=p>85?'#d92d20':p>60?'#f79009':'#12b76a';return `<div style="height:8px;border-radius:5px;background:#eef0f2;overflow:hidden;margin:6px 0"><i style="display:block;height:100%;width:${Math.max(p,0.6)}%;background:${warna}"></i></div><div class="tiny muted">${bkUkuran(pakai)} dari ${bkUkuran(batas)} (${p<0.1&&pakai?'<0.1':p.toFixed(1)}%)</div>`;}
+
+/* Ambil semua data lewat API backup yang sama dengan skrip Google Drive (bertahap per tabel). */
+async function bkAmbilSemua(onProgres){
+  const man=await api('/api/backup/manifest');const out={format:'KENDALI-BACKUP-1',app:'KENDALI',appVersion:man.appVersion,createdAt:new Date().toISOString(),source:'unduh-manual',tables:{}};
+  const total=man.tables.reduce((s,t)=>s+t.rows,0)||1;let sudah=0;
+  for(const t of man.tables){const tab={columns:[],rows:[]};let after=0;
+    for(;;){const r=await api(`/api/backup/rows?table=${encodeURIComponent(t.table)}&after=${after}&limit=300`);if(r.columns.length)tab.columns=r.columns;tab.rows.push(...r.rows);sudah+=r.rows.length;onProgres?.(Math.min(99,sudah/total*100),t.table);if(r.next==null)break;after=r.next;}
+    out.tables[t.table]=tab;}
+  return out;
+}
+function bkUnduh(obj,nama){const blob=new Blob([JSON.stringify(obj)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=nama;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},2000);}
+
+/* Baris yang termasuk satu proyek (untuk pulihkan per proyek). */
+function bkBarisProyek(data,pid){const hasil={};
+  for(const [t,tab] of Object.entries(data.tables||{})){const ci=n=>tab.columns.indexOf(n);let rows=[];
+    if(t==='app_records'){const c=ci('collection'),i=ci('id'),j=ci('data_json');rows=tab.rows.filter(r=>{if(r[c]==='projects')return r[i]===pid;let d={};try{d=JSON.parse(r[j]||'{}');}catch(_){}return d.projectId===pid;});}
+    else if(ci('project_id')>=0){rows=tab.rows.filter(r=>r[ci('project_id')]===pid);}
+    if(rows.length)hasil[t]={columns:tab.columns,rows};}
+  return hasil;}
+function bkDaftarProyek(data){const tab=data.tables?.app_records;if(!tab)return [];const c=tab.columns.indexOf('collection'),i=tab.columns.indexOf('id'),j=tab.columns.indexOf('data_json');
+  return tab.rows.filter(r=>r[c]==='projects').map(r=>{let d={};try{d=JSON.parse(r[j]||'{}');}catch(_){}return {id:r[i],nama:d.nama||d.name||d.projectName||r[i],kode:(d.nama||d.name)?r[i]:''};}).sort((a,b)=>String(a.nama).localeCompare(String(b.nama)));}
+
+async function bkPulihkan(tables,{file,projectId,onProgres}){
+  const total=Object.values(tables).reduce((s,t)=>s+t.rows.length,0)||1;let sudah=0;let pertama=true;
+  for(const [t,tab] of Object.entries(tables)){
+    for(let i=0;i<tab.rows.length;i+=50){const potong=tab.rows.slice(i,i+50);
+      await api('/api/backup/pulihkan',{method:'POST',body:{table:t,columns:tab.columns,rows:potong,file,projectId,first:pertama}});pertama=false;
+      sudah+=potong.length;onProgres?.(sudah/total*100,t);}
+  }
+  return sudah;
+}
+
+async function renderBackup(){
+  const s=await api('/api/backup/status');const last=s.last;const umurJam=last?.at?(Date.now()-new Date(last.at).getTime())/36e5:Infinity;
+  const sehat=last&&last.ok&&umurJam<36;
+  const statusTeks=!s.hasKey?'<span class="pill orange">Belum dipasang</span>':!last?'<span class="pill orange">Belum pernah backup</span>':sehat?'<span class="pill green">Aman</span>':last.ok?'<span class="pill orange">Backup terakhir lebih dari 1 hari</span>':'<span class="pill red">Backup terakhir gagal</span>';
+  const riwayat=(s.history||[]).map(h=>`<tr><td>${bkWaktu(h.at)}</td><td>${h.ok?'<span class="pill green">Berhasil</span>':'<span class="pill red">Gagal</span>'}</td><td class="num">${fmtNum(h.rows)}</td><td class="num">${fmtNum(h.fileCount)}${h.newFiles?`<div class="tiny muted">+${fmtNum(h.newFiles)} baru</div>`:''}${h.pendingFiles?`<div class="tiny text-danger">${fmtNum(h.pendingFiles)} menyusul</div>`:''}</td><td>${esc(h.file||'')}${h.error?`<div class="tiny text-danger">${esc(h.error)}</div>`:''}</td></tr>`).join('');
+  $('#content').innerHTML=`<style>.bk-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:16px}.bk-grid .card{margin:0}@media(max-width:900px){.bk-grid{grid-template-columns:1fr}}</style>
+  <div class="kpis">${kpi('Status backup',sehat?'Aman':(!s.hasKey?'Belum dipasang':'Perlu dicek'),sehat?'green':'orange')}${kpi('Backup terakhir',last?.at?bkWaktu(last.at):'-','blue')}${kpi('Data tersalin',last?fmtNum(last.rows)+' baris':'-','purple')}${kpi('File tersalin',last?fmtNum(last.fileCount)+' file':'-','blue')}</div>
+  <div class="bk-grid">
+    <div class="card"><div class="card-head"><div><h3>Backup otomatis ke Google Drive</h3><p>Setiap malam semua data & file KENDALI disalin ke Google Drive perusahaan.</p></div>${statusTeks}</div><div class="card-body">
+      ${last?.folderUrl?`<p><a class="btn small" href="${esc(last.folderUrl)}" target="_blank" rel="noopener">Buka folder backup di Google Drive ↗</a></p>`:''}
+      <p class="muted" style="margin:0 0 10px">Kunci backup: ${s.hasKey?`dibuat ${bkWaktu(s.keyCreatedAt)}${s.keyCreatedBy?` oleh ${esc(s.keyCreatedBy)}`:''}`:'<b>belum ada</b>'}.</p>
+      <button class="btn ${s.hasKey?'':'primary'}" id="bkKunci">${s.hasKey?'Ganti kunci backup':'Buat kunci backup'}</button>
+      <details style="margin-top:14px"><summary><b>Cara memasang di Google Drive</b> (sekali saja)</summary><ol class="tiny" style="line-height:1.7;padding-left:18px">
+        <li>Buka file skrip <b>Backup KENDALI</b> di Google Drive (Apps Script).</li>
+        <li>Klik <b>Buat kunci backup</b> di halaman ini, lalu salin kuncinya.</li>
+        <li>Di Apps Script: ⚙ <b>Setelan proyek</b> → <b>Properti skrip</b> → tambahkan <code>KUNCI_BACKUP</code> = kunci tadi.</li>
+        <li>Pilih fungsi <code>pasangJadwal</code> → <b>Jalankan</b> → izinkan akses Google Drive.</li>
+        <li>Pilih fungsi <code>backupSekarang</code> → <b>Jalankan</b> untuk backup pertama. Hasilnya muncul di halaman ini.</li>
+      </ol></details>
+    </div></div>
+    <div class="card"><div class="card-head"><div><h3>Kapasitas Cloudflare (paket gratis)</h3><p>Data tidak hilang saat penuh, tapi tidak bisa menambah data baru.</p></div></div><div class="card-body">
+      <b>Database</b>${bkBar(s.dbBytes,s.limits.dbBytes)}
+      <div style="height:12px"></div><b>File dokumen & foto</b>${last?bkBar(last.fileBytes,s.limits.filesBytes):'<div class="tiny muted">Terlihat setelah backup pertama.</div>'}
+      <p class="tiny muted" style="margin-top:12px">Jatah baca/tulis harian Cloudflare di-reset setiap pukul 08.00 WITA. Ukuran penyimpanan tidak di-reset; bila mendekati penuh, proyek lama bisa diarsipkan dari database aktif karena salinannya sudah ada di Google Drive.</p>
+    </div></div>
+  </div>
+  <div class="bk-grid">
+    <div class="card"><div class="card-head"><div><h3>Unduh backup sekarang</h3><p>Salinan data (tanpa file) ke komputer ini, format sama dengan backup Google Drive.</p></div></div><div class="card-body"><button class="btn" id="bkUnduh">⬇ Unduh backup data</button><div id="bkUnduhProg" class="tiny muted" style="margin-top:8px"></div></div></div>
+    <div class="card"><div class="card-head"><div><h3>Pulihkan data</h3><p>Dari file backup (.json) — semua data atau satu proyek saja.</p></div></div><div class="card-body">
+      <input type="file" id="bkFile" accept=".json,application/json"><div id="bkPreview" style="margin-top:10px"></div></div></div>
+  </div>
+  <div class="card"><div class="card-head"><div><h3>Riwayat backup</h3><p>30 backup terakhir.</p></div></div><div class="table-wrap"><table class="table"><thead><tr><th>Waktu</th><th>Hasil</th><th>Baris data</th><th>File</th><th>Nama file backup</th></tr></thead><tbody>${riwayat||'<tr><td colspan="5" class="empty">Belum ada backup dari Google Drive.</td></tr>'}</tbody></table></div></div>`;
+
+  $('#bkKunci').onclick=async()=>{
+    if(s.hasKey&&!(await confirmAsk('Kunci lama akan langsung berhenti berlaku. Skrip di Google Drive harus diisi kunci baru. Lanjutkan?')))return;
+    const r=await api('/api/backup/key',{method:'POST',body:{}});
+    openModal('Kunci backup','Salin sekarang — kunci ini hanya ditampilkan sekali.',`<div class="field full"><label>Kunci backup</label><input id="bkKunciVal" readonly value="${esc(r.key)}" style="font-family:monospace"></div><p class="tiny muted">Tempel di Apps Script → Setelan proyek → Properti skrip, dengan nama <b>KUNCI_BACKUP</b>. Jangan kirim kunci ini lewat chat/WA.</p><button type="button" class="btn small" id="bkSalin">Salin kunci</button>`,async()=>{renderBackup();});
+    $('#modalSave').textContent='Selesai';$('#modalCancel').textContent='Tutup';
+    $('#bkSalin').onclick=async()=>{try{await navigator.clipboard.writeText(r.key);toast('Kunci disalin.');}catch(_){$('#bkKunciVal').select();document.execCommand('copy');toast('Kunci disalin.');}};
+  };
+  $('#bkUnduh').onclick=async()=>{const btn=$('#bkUnduh');btn.disabled=true;try{const d=await bkAmbilSemua((p,t)=>{$('#bkUnduhProg').textContent=`Mengambil ${t}… ${p.toFixed(0)}%`;});
+      const tgl=new Date().toISOString().slice(0,16).replace(/[T:]/g,'-');bkUnduh(d,`KENDALI-backup-${tgl}.json`);$('#bkUnduhProg').textContent=`Selesai: ${Object.values(d.tables).reduce((s,t)=>s+t.rows.length,0)} baris.`;}
+    catch(e){toast(e.message,'err');$('#bkUnduhProg').textContent='';}finally{btn.disabled=false;}};
+  $('#bkFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;let data;
+    try{data=JSON.parse(await f.text());if(data.format!=='KENDALI-BACKUP-1'||!data.tables)throw new Error();}catch(_){$('#bkPreview').innerHTML='<div class="text-danger">File ini bukan backup KENDALI.</div>';return;}
+    const proj=bkDaftarProyek(data);const jml=Object.values(data.tables).reduce((s,t)=>s+t.rows.length,0);
+    $('#bkPreview').innerHTML=`<div class="tiny muted">Backup ${bkWaktu(data.createdAt)} · versi ${esc(data.appVersion||'-')} · ${fmtNum(jml)} baris · ${proj.length} proyek</div>
+      <div class="field" style="margin-top:10px"><label>Yang dipulihkan</label><select id="bkLingkup"><option value="">Satu proyek…</option>${proj.map(p=>`<option value="${esc(p.id)}">${esc(p.nama)}${p.kode?` (${esc(p.kode)})`:''}</option>`).join('')}<option value="__semua">SEMUA DATA</option></select></div>
+      <p class="tiny muted">Data di backup akan menimpa data dengan ID yang sama. Data yang dibuat setelah tanggal backup <b>tidak dihapus</b>. Sebaiknya klik "Unduh backup sekarang" dulu sebagai pegangan.</p>
+      <button class="btn danger" id="bkJalan" disabled>Pulihkan</button><div id="bkProg" class="tiny muted" style="margin-top:8px"></div>`;
+    $('#bkLingkup').onchange=()=>{$('#bkJalan').disabled=!$('#bkLingkup').value;};
+    $('#bkJalan').onclick=async()=>{const v=$('#bkLingkup').value;const semua=v==='__semua';const tables=semua?data.tables:bkBarisProyek(data,v);
+      const n=Object.values(tables).reduce((s,t)=>s+t.rows.length,0);if(!n)return toast('Tidak ada data untuk dipulihkan.','err');
+      const label=semua?'SEMUA DATA':`proyek ${proj.find(p=>p.id===v)?.nama||v}`;
+      if(!(await confirmAsk(`Pulihkan ${label} (${fmtNum(n)} baris) dari backup ${bkWaktu(data.createdAt)}? Data dengan ID yang sama akan diganti isi backup.`)))return;
+      const btn=$('#bkJalan');btn.disabled=true;
+      try{const k=await bkPulihkan(tables,{file:f.name,projectId:semua?'':v,onProgres:(p,t)=>{$('#bkProg').textContent=`Memulihkan ${t}… ${p.toFixed(0)}%`;}});
+        $('#bkProg').textContent=`Selesai: ${fmtNum(k)} baris dipulihkan.`;toast('Data berhasil dipulihkan.');state.cache.clear();try{const pr=await api('/api/records/projects');state.projects=pr.rows||[];populateProjectFilter();}catch(_){} }
+      catch(err){toast(err.message,'err');$('#bkProg').textContent='Terhenti: '+err.message+' — boleh diulang, baris yang sudah masuk tidak dobel.';btn.disabled=false;}};
+  };
+}
+{const v3462PrevRenderView=renderView;
+renderView=async function(...args){
+  if(state.view!=='backup')return v3462PrevRenderView(...args);
+  const meta=TITLES.backup;$('#pageTitle').textContent=meta[0];$('#pageSubtitle').textContent=meta[1];$('#content').innerHTML='<div class="loading"><div class="spinner"></div>Memuat…</div>';
+  if(!bkBoleh()){$('#content').innerHTML='<div class="card"><div class="card-body empty">Menu ini hanya untuk Administrator, Direktur, dan Head Unit Bisnis.</div></div>';return;}
+  try{await renderBackup();}catch(err){$('#content').innerHTML=`<div class="card"><div class="card-body"><b>Terjadi kendala</b><p class="muted">${esc(err.message)}</p></div></div>`;}
+};}
