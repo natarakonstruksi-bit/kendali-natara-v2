@@ -29,7 +29,7 @@ async function verifikasiTiketSipatuo(token, secret, kodeUnit, { toleransiDetik 
 }
 // ---- SIPATUO-SSO-VERIFY:END ----
 
-const APP_VERSION = "APP-V3.4.62";
+const APP_VERSION = "APP-V3.4.63";
 const SERVICE_NAME = "Nara System";
 const SESSION_COOKIE = "kendali_session";
 const SESSION_TTL_SEC = 12 * 60 * 60;
@@ -1625,6 +1625,7 @@ async function syncWorkflowTask(env, collection, sourceId, sourceData, actor=nul
   await upsertRecord(env,"workflow_tasks",taskId,payload,actor||{id:"system",name:"Nara System Workflow",username:"system"});
   // V3.4.19: tugas baru hasil tindakan pengguna → email ke penerima (backfill sistem tidak mengirim email).
   if(actor && actor.id && actor.id!=="system") { try { await enqueueTaskEmails(env,taskId,payload,actor); } catch(e) { console.log("enqueueTaskEmails",e?.message||e); } }
+  if(actor && actor.id && actor.id!=="system") { try { await enqueueTaskWa(env,taskId,payload,actor); } catch(e) { console.log("enqueueTaskWa",e?.message||e); } }
 }
 async function cancelWorkflowTasks(env, collection, sourceId, actor=null) {
   const current=await activeWorkflowTasksForSource(env,collection,sourceId); const now=new Date().toISOString();
@@ -3020,6 +3021,11 @@ function userWantsEmail(d){ const v=d?.emailNotifications; return !(v===false ||
 function userActive(d){ return !["nonaktif","inactive","disabled"].includes(String(d?.status||"").toLowerCase()); }
 
 async function taskEmailRecipients(env,task,actor) {
+  return (await taskRecipientUsers(env,task,actor)).filter(u=>userWantsEmail(u.data) && validEmail(u.data.email));
+}
+// V3.4.63: penerima tugas yang sama untuk email & WhatsApp — hanya pengguna yang berperan (penerima langsung,
+// antrean jabatan, dan untuk jabatan terikat proyek hanya yang ditugaskan di proyek tsb). Pembuat tindakan tidak ikut.
+async function taskRecipientUsers(env,task,actor) {
   const res=await env.DB.prepare(`SELECT id,data_json FROM app_records WHERE collection='users'`).all();
   const users=(res.results||[]).map(r=>({id:String(r.id),data:safeJsonParse(r.data_json,{})}));
   let targets=[];
@@ -3032,7 +3038,7 @@ async function taskEmailRecipients(env,task,actor) {
       targets=targets.filter(u=>p && projectAssignedToUser(p.data,{...u.data,id:u.id,username:u.data.username,role:task.assigneeRole}));
     }
   }
-  return targets.filter(u=>u.id!==String(actor?.id||"") && userActive(u.data) && userWantsEmail(u.data) && validEmail(u.data.email));
+  return targets.filter(u=>u.id!==String(actor?.id||"") && userActive(u.data));
 }
 
 function taskEmailContent(task,recipient,projectNameText,baseUrl) {
@@ -4463,6 +4469,7 @@ export default {
   async fetch(request, env, ctx) {
     REQUEST_ORIGIN = new URL(request.url).origin;
     const response = await handleRequest(request, env);
+    if (WA_PENDING_FLUSH) { WA_PENDING_FLUSH=false; const job=flushWaOutbox(env).catch(e=>console.log("flushWaOutbox",e?.message||e)); if (ctx?.waitUntil) ctx.waitUntil(job); else await job; }
     if (EMAIL_PENDING_FLUSH) { EMAIL_PENDING_FLUSH=false; const job=flushEmailOutbox(env).catch(e=>console.log("flushEmailOutbox",e?.message||e)); if (ctx?.waitUntil) ctx.waitUntil(job); else await job; }
     return response;
   },
@@ -4472,6 +4479,8 @@ export default {
       try { await escalateTajamaComplaints(env); } catch(e) { console.log("tajama escalation",e?.message||e); }
       try { await env.DB.prepare(`DELETE FROM sso_tiket_terpakai WHERE exp < ?`).bind(Math.floor(Date.now()/1000) - 300).run(); } catch(e) { console.log("sso cleanup",e?.message||e); }
       await flushEmailOutbox(env,{retry:true,limit:100}).catch(e=>console.log("scheduled email",e?.message||e));
+      try { await waDailyDigest(env); } catch(e) { console.log("wa digest",e?.message||e); }
+      await flushWaOutbox(env,{retry:true,limit:40}).catch(e=>console.log("scheduled wa",e?.message||e));
     })());
   }
 };
@@ -4573,6 +4582,7 @@ async function handleRequest(request, env) {
     const finTermMatch = path.match(/^\/api\/finance\/terms\/([^/]+)\/(bill|receive)$/);
     if (finTermMatch && request.method === "POST") return finTermMatch[2]==="bill" ? termBillHandler(request,env,auth.user,decodeURIComponent(finTermMatch[1])) : termReceiveHandler(request,env,auth.user,decodeURIComponent(finTermMatch[1]));
     if (path === "/api/notifications/email" && request.method === "GET") return emailStatusHandler(env,auth.user);
+    if (path.startsWith("/api/notifications/wa")) return waRouter(request,env,auth.user,path);
     if (path === "/api/notifications/email/test" && request.method === "POST") return emailTestHandler(request,env,auth.user);
     if (path === "/api/notifications/email/retry" && request.method === "POST") return emailRetryHandler(env,auth.user);
     if (path === "/api/tasks/count" && request.method === "GET") return json({ok:true,count:await countMyWorkflowTasks(env,auth.user)});
@@ -5011,4 +5021,157 @@ async function backupRouter(request,env,url){
     }
     return json({ok:false,message:"Rute backup tidak dikenal."},404);
   }catch(e){return json({ok:false,message:"Backup gagal: "+(e?.message||e)},500);}
+}
+
+/* ========================================================================== */
+/* NARA SYSTEM V3.4.63 — NOTIFIKASI WHATSAPP TUGAS                            */
+/* Penerima = sama persis dengan email (taskRecipientUsers): hanya pengguna   */
+/* yang berperan pada tugas itu. Nomor diambil dari No. WhatsApp karyawan.    */
+/* Mode hemat kuota: tugas biasa dikumpulkan jadi 1 rekap pagi per orang;     */
+/* tugas prioritas HIGH/CRITICAL dikirim langsung. Jam tenang malam hari.     */
+/* Konfigurasi Cloudflare: WA_PROVIDER=fonnte, WA_TOKEN (secret).             */
+/* ========================================================================== */
+const WA_OUTBOX="wa_outbox";
+const WA_MAX_ATTEMPTS=3;
+let WA_PENDING_FLUSH=false;
+const WA_DEFAULTS={enabled:true,mode:"digest",digestHour:7,quietStart:21,quietEnd:6,quota:1000,warnPct:80};
+function waConfig(env){
+  const provider=String(env.WA_PROVIDER||"").trim().toLowerCase();const token=String(env.WA_TOKEN||"").trim();
+  const missing=[];if(!provider)missing.push("WA_PROVIDER");else if(provider!=="fonnte")missing.push("WA_PROVIDER tidak dikenal (fonnte)");if(!token)missing.push("WA_TOKEN");
+  return {provider,token,apiUrl:String(env.WA_API_URL||"https://api.fonnte.com/send"),ready:missing.length===0,missing,baseUrl:String(env.APP_BASE_URL||REQUEST_ORIGIN||"").replace(/\/+$/,"")};
+}
+async function waSettings(env){const r=await getRecord(env,"wa_settings","main");return {...WA_DEFAULTS,...(r?.data||{})};}
+function waPhone(v){let d=String(v||"").replace(/[^0-9+]/g,"");if(d.startsWith("+"))d=d.slice(1);if(d.startsWith("0"))d="62"+d.slice(1);else if(d.startsWith("8"))d="62"+d;return /^62\d{8,13}$/.test(d)?d:"";}
+function userWantsWa(d){const v=d?.waNotifications;return !(v===false||String(v).toLowerCase()==="false"||String(v)==="0");}
+function witaNow(){const d=new Date(Date.now()+8*3600e3);return {hour:d.getUTCHours(),date:d.toISOString().slice(0,10),month:d.toISOString().slice(0,7)};}
+function waIsUrgent(task){return ["HIGH","CRITICAL"].includes(String(task.priority||"").toUpperCase());}
+function waTgl(v){if(!v)return "";const d=new Date(v);return Number.isNaN(d.getTime())?String(v):d.toLocaleDateString("id-ID",{day:"2-digit",month:"short",year:"numeric",timeZone:"Asia/Makassar"});}
+function waTaskText(it,baseUrl){
+  const prio=String(it.priority||"NORMAL").toUpperCase();
+  const baris=[`*Nara System — ${prio==="CRITICAL"?"🔴 TUGAS MENDESAK":prio==="HIGH"?"🟠 Tugas prioritas":"Tugas baru"}*`,`Halo ${it.toName||""},`,"",`📌 *${it.title||"Tugas"}*`];
+  if(it.project)baris.push(`Proyek: ${it.project}`);if(it.waitingFor)baris.push(`Yang perlu dilakukan: ${it.waitingFor}`);if(it.actionLabel)baris.push(`Tindakan: ${it.actionLabel}`);
+  if(it.dueDate)baris.push(`Deadline: ${waTgl(it.dueDate)}`);if(it.fromName)baris.push(`Dari: ${it.fromName}`);
+  if(baseUrl)baris.push("",`Buka Tugas Saya: ${baseUrl}/?view=tasks`);
+  return baris.join("\n");
+}
+async function enqueueTaskWa(env,taskId,task,actor){
+  const st=await waSettings(env);if(!st.enabled)return 0;
+  const users=(await taskRecipientUsers(env,task,actor)).filter(u=>userWantsWa(u.data)&&waPhone(u.data.phone||u.data.whatsapp));
+  if(!users.length)return 0;
+  let project="";if(task.projectId){const p=await getRecord(env,"projects",String(task.projectId));project=String(p?.data?.name||p?.data?.nama||p?.data?.projectName||p?.data?.namaProyek||"");}
+  const langsung=st.mode==="instant"||waIsUrgent(task);const now=new Date().toISOString();
+  for(const u of users){
+    const id=`WA-${taskId}-${u.id}`.slice(0,120);
+    await env.DB.prepare(`INSERT INTO app_records(collection,id,data_json,updated_at) VALUES(?,?,?,?) ON CONFLICT(collection,id) DO NOTHING`).bind(WA_OUTBOX,id,JSON.stringify({
+      kind:"TASK",taskId,projectId:task.projectId||"",project,userId:u.id,to:waPhone(u.data.phone||u.data.whatsapp),toName:u.data.name||u.data.username||"",
+      title:task.title||"",waitingFor:task.waitingFor||"",actionLabel:task.actionLabel||"",priority:task.priority||"NORMAL",dueDate:task.dueDate||"",fromName:actor?.name||actor?.username||"",
+      status:langsung?"PENDING":"DIGEST",attempts:0,createdAt:now}),now).run();
+  }
+  if(langsung)WA_PENDING_FLUSH=true;
+  return users.length;
+}
+async function waSendFonnte(cfg,to,message){
+  const body=new URLSearchParams({target:to,message,countryCode:"62"});
+  const res=await fetch(cfg.apiUrl,{method:"POST",headers:{authorization:cfg.token},body});
+  const out=await res.json().catch(()=>({}));
+  if(!res.ok||out.status!==true)throw new Error(`Fonnte: ${out.reason||out.detail||res.status}`);
+  return String((Array.isArray(out.id)?out.id[0]:out.id)||"fonnte");
+}
+async function waUsedThisMonth(env){
+  const m=witaNow().month;const start=new Date(Date.parse(m+"-01T00:00:00Z")-8*3600e3).toISOString();
+  const r=await env.DB.prepare(`SELECT count(*) AS n FROM app_records WHERE collection=? AND json_extract(data_json,'$.status')='SENT' AND json_extract(data_json,'$.sentAt')>=?`).bind(WA_OUTBOX,start).first();
+  return Number(r?.n||0);
+}
+function waQuiet(st){const h=witaNow().hour;const a=Number(st.quietStart),b=Number(st.quietEnd);if(!(a>=0&&b>=0)||a===b)return false;return a>b?(h>=a||h<b):(h>=a&&h<b);}
+async function flushWaOutbox(env,{retry=false,limit=20}={}){
+  const cfg=waConfig(env);if(!cfg.ready)return {sent:0,failed:0,skipped:"not-configured"};
+  const st=await waSettings(env);if(!st.enabled)return {sent:0,failed:0,skipped:"disabled"};
+  if(waQuiet(st))return {sent:0,failed:0,skipped:"quiet-hours"};
+  const nowIso=new Date().toISOString();
+  if(retry){
+    await env.DB.prepare(`UPDATE app_records SET data_json=json_set(data_json,'$.status','PENDING'), updated_at=? WHERE collection=? AND json_extract(data_json,'$.status')='SENDING' AND updated_at < ?`).bind(nowIso,WA_OUTBOX,new Date(Date.now()-10*60000).toISOString()).run();
+    await env.DB.prepare(`UPDATE app_records SET data_json=json_set(data_json,'$.status','PENDING'), updated_at=? WHERE collection=? AND json_extract(data_json,'$.status')='FAILED' AND COALESCE(json_extract(data_json,'$.attempts'),0) < ?`).bind(nowIso,WA_OUTBOX,WA_MAX_ATTEMPTS).run();
+  }
+  let used=await waUsedThisMonth(env);const quota=Math.max(0,Number(st.quota)||0);const batasHemat=quota*(Number(st.warnPct)||80)/100;
+  const q=await env.DB.prepare(`SELECT id,data_json FROM app_records WHERE collection=? AND json_extract(data_json,'$.status')='PENDING' ORDER BY updated_at ASC LIMIT ?`).bind(WA_OUTBOX,limit).all();
+  let sent=0,failed=0,held=0;
+  for(const r of (q.results||[])){
+    const d=safeJsonParse(r.data_json,{});
+    // Kuota: penuh → tahan (email tetap terkirim). Di atas batas hemat → hanya rekap & tugas mendesak.
+    if(quota&&(used>=quota||(used>=batasHemat&&d.kind==="TASK"&&!waIsUrgent(d)))){await env.DB.prepare(`UPDATE app_records SET data_json=json_set(data_json,'$.status','QUOTA'), updated_at=? WHERE collection=? AND id=?`).bind(nowIso,WA_OUTBOX,r.id).run();held++;continue;}
+    const claim=await env.DB.prepare(`UPDATE app_records SET data_json=json_set(data_json,'$.status','SENDING'), updated_at=? WHERE collection=? AND id=? AND json_extract(data_json,'$.status')='PENDING'`).bind(new Date().toISOString(),WA_OUTBOX,r.id).run();
+    if(!(claim?.meta?.changes>0))continue;
+    const attempts=num(d.attempts)+1;
+    try{
+      const msg=d.message||waTaskText(d,cfg.baseUrl);const pid=await waSendFonnte(cfg,d.to,msg);
+      await env.DB.prepare(`UPDATE app_records SET data_json=json_set(data_json,'$.status','SENT','$.attempts',?,'$.sentAt',?,'$.providerId',?,'$.lastError',''), updated_at=? WHERE collection=? AND id=?`).bind(attempts,new Date().toISOString(),pid,new Date().toISOString(),WA_OUTBOX,r.id).run();
+      sent++;used++;
+    }catch(e){
+      await env.DB.prepare(`UPDATE app_records SET data_json=json_set(data_json,'$.status','FAILED','$.attempts',?,'$.lastError',?), updated_at=? WHERE collection=? AND id=?`).bind(attempts,String(e?.message||e).slice(0,300),new Date().toISOString(),WA_OUTBOX,r.id).run();
+      failed++;
+    }
+  }
+  return {sent,failed,held};
+}
+/* Rekap pagi: 1 pesan per orang berisi tugas baru sejak rekap sebelumnya yang MASIH terbuka. */
+async function waDailyDigest(env,{force=false}={}){
+  const st=await waSettings(env);if(!st.enabled||!waConfig(env).ready)return {users:0,skipped:"not-ready"};
+  const w=witaNow();if(!force&&(w.hour!==Number(st.digestHour)||st.lastDigest===w.date))return {users:0,skipped:true};
+  const q=await env.DB.prepare(`SELECT o.id AS id,o.data_json AS d,json_extract(t.data_json,'$.status') AS ts FROM app_records o LEFT JOIN app_records t ON t.collection='workflow_tasks' AND t.id=json_extract(o.data_json,'$.taskId') WHERE o.collection=? AND json_extract(o.data_json,'$.status')='DIGEST' LIMIT 1000`).bind(WA_OUTBOX).all();
+  const per={};const selesai=[];
+  for(const r of (q.results||[])){const d=safeJsonParse(r.d,{});const ts=String(r.ts||"OPEN").toUpperCase();
+    if(!["OPEN","IN_PROGRESS"].includes(ts)){selesai.push(r.id);continue;}
+    (per[d.userId]=per[d.userId]||{to:d.to,toName:d.toName,items:[],ids:[]}).items.push(d);per[d.userId].ids.push(r.id);}
+  const now=new Date().toISOString();const stmts=[];const cfg=waConfig(env);
+  for(const id of selesai)stmts.push(env.DB.prepare(`UPDATE app_records SET data_json=json_set(data_json,'$.status','SKIPPED_DONE'), updated_at=? WHERE collection=? AND id=?`).bind(now,WA_OUTBOX,id));
+  for(const [uid,g] of Object.entries(per)){
+    const its=g.items.sort((a,b)=>String(a.dueDate||"9").localeCompare(String(b.dueDate||"9")));
+    const baris=[`*Rekap tugas Nara System — ${waTgl(now)}*`,`Halo ${g.toName},`,`Ada ${its.length} tugas baru yang menunggu Anda:`,""];
+    its.slice(0,10).forEach((t,i)=>baris.push(`${i+1}. ${t.title}${t.project?` — ${t.project}`:""}${t.dueDate?` (deadline ${waTgl(t.dueDate)})`:""}`));
+    if(its.length>10)baris.push(`…dan ${its.length-10} tugas lainnya.`);
+    if(cfg.baseUrl)baris.push("",`Buka Tugas Saya: ${cfg.baseUrl}/?view=tasks`);
+    const did=`WA-DIGEST-${w.date}-${uid}`.slice(0,120);
+    stmts.push(env.DB.prepare(`INSERT INTO app_records(collection,id,data_json,updated_at) VALUES(?,?,?,?) ON CONFLICT(collection,id) DO NOTHING`).bind(WA_OUTBOX,did,JSON.stringify({kind:"DIGEST",userId:uid,to:g.to,toName:g.toName,title:`Rekap ${its.length} tugas`,message:baris.join("\n"),items:g.ids.length,status:"PENDING",attempts:0,createdAt:now}),now));
+    for(const id of g.ids)stmts.push(env.DB.prepare(`UPDATE app_records SET data_json=json_set(data_json,'$.status','IN_DIGEST','$.digestId',?), updated_at=? WHERE collection=? AND id=?`).bind(did,now,WA_OUTBOX,id));
+  }
+  for(let i=0;i<stmts.length;i+=50)await env.DB.batch(stmts.slice(i,i+50));
+  if(!force)await upsertRecord(env,"wa_settings","main",{...st,lastDigest:w.date},{id:"system",name:"Nara System",username:"system"});
+  return {users:Object.keys(per).length,done:selesai.length};
+}
+async function waRouter(request,env,user,path){
+  if(!isTopRole(user))return json({ok:false,message:"Hanya Administrator/Direktur/Head Unit Bisnis."},403);
+  const cfg=waConfig(env);
+  if(path==="/api/notifications/wa"&&request.method==="GET"){
+    const st=await waSettings(env);
+    const counts=await env.DB.prepare(`SELECT json_extract(data_json,'$.status') AS status, count(*) AS n FROM app_records WHERE collection=? GROUP BY 1`).bind(WA_OUTBOX).all();
+    const recent=await env.DB.prepare(`SELECT id,data_json,updated_at FROM app_records WHERE collection=? AND json_extract(data_json,'$.status') NOT IN ('IN_DIGEST','SKIPPED_DONE') ORDER BY updated_at DESC LIMIT 40`).bind(WA_OUTBOX).all();
+    const users=await env.DB.prepare(`SELECT id,data_json FROM app_records WHERE collection='users'`).all();
+    const tanpaNo=(users.results||[]).map(r=>({id:r.id,d:safeJsonParse(r.data_json,{})})).filter(u=>userActive(u.d)&&userWantsWa(u.d)&&!waPhone(u.d.phone||u.d.whatsapp)).map(u=>u.d.name||u.d.username||u.id);
+    return json({ok:true,config:{provider:cfg.provider,ready:cfg.ready,missing:cfg.missing,baseUrl:cfg.baseUrl},settings:st,usedThisMonth:await waUsedThisMonth(env),month:witaNow().month,
+      counts:Object.fromEntries((counts.results||[]).map(r=>[r.status||"-",r.n])),usersWithoutPhone:tanpaNo,
+      recent:(recent.results||[]).map(r=>{const d=safeJsonParse(r.data_json,{});return {id:r.id,kind:d.kind,to:d.to,toName:d.toName,title:d.title,priority:d.priority,status:d.status,attempts:d.attempts||0,lastError:d.lastError||"",createdAt:d.createdAt,sentAt:d.sentAt||"",items:d.items||0};})});
+  }
+  if(path==="/api/notifications/wa/settings"&&request.method==="PUT"){
+    const b=await parseJson(request)||{};const cur=await waSettings(env);const jam=v=>Math.max(0,Math.min(23,Math.round(Number(v))||0));
+    const st={...cur,enabled:b.enabled!==false,mode:b.mode==="instant"?"instant":"digest",digestHour:jam(b.digestHour??cur.digestHour),quietStart:jam(b.quietStart??cur.quietStart),quietEnd:jam(b.quietEnd??cur.quietEnd),quota:Math.max(0,Math.round(Number(b.quota??cur.quota))||0),warnPct:Math.max(10,Math.min(100,Math.round(Number(b.warnPct??cur.warnPct))||80))};
+    await upsertRecord(env,"wa_settings","main",st,user);await audit(env,user,"WA_SETTINGS","wa_settings","main","",st);
+    return json({ok:true,settings:st});
+  }
+  if(path==="/api/notifications/wa/test"&&request.method==="POST"){
+    if(!cfg.ready)return json({ok:false,message:`WhatsApp belum dikonfigurasi: ${cfg.missing.join(", ")}`},400);
+    const b=await parseJson(request)||{};const to=waPhone(b.to||user.phone);if(!to)return json({ok:false,message:"Nomor WhatsApp tujuan tidak valid (contoh 0812xxxxxxx)."},400);
+    try{const id=await waSendFonnte(cfg,to,waTaskText({toName:user.name||user.username,title:"Pesan uji Nara System",waitingFor:"Jika pesan ini sampai, notifikasi WhatsApp sudah berfungsi.",priority:"NORMAL"},cfg.baseUrl));
+      const now=new Date().toISOString();await env.DB.prepare(`INSERT INTO app_records(collection,id,data_json,updated_at) VALUES(?,?,?,?)`).bind(WA_OUTBOX,`WA-TEST-${crypto.randomUUID().slice(0,8)}`,JSON.stringify({kind:"TEST",to,toName:user.name||user.username,title:"Pesan uji",status:"SENT",sentAt:now,createdAt:now,attempts:1,providerId:id}),now).run();
+      await audit(env,user,"WA_TEST",WA_OUTBOX,"","",{to});return json({ok:true,message:`Pesan uji terkirim ke ${to}.`});}
+    catch(e){return json({ok:false,message:`Gagal kirim: ${e?.message||e}`},502);}
+  }
+  if(path==="/api/notifications/wa/retry"&&request.method==="POST"){
+    const nowIso=new Date().toISOString();
+    await env.DB.prepare(`UPDATE app_records SET data_json=json_set(data_json,'$.status','PENDING','$.attempts',0), updated_at=? WHERE collection=? AND json_extract(data_json,'$.status') IN ('FAILED','QUOTA')`).bind(nowIso,WA_OUTBOX).run();
+    return json({ok:true,...await flushWaOutbox(env,{limit:30})});
+  }
+  if(path==="/api/notifications/wa/digest"&&request.method==="POST"){
+    const r=await waDailyDigest(env,{force:true});const f=await flushWaOutbox(env,{limit:30});return json({ok:true,...r,...f});
+  }
+  return json({ok:false,message:"Rute WhatsApp tidak dikenal."},404);
 }
