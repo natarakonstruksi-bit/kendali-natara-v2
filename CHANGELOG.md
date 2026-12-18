@@ -1,3 +1,11 @@
+## V3.4.63 — Notifikasi tugas lewat WhatsApp
+
+- Tugas di Tugas Saya kini juga dikirim ke **WhatsApp** penerimanya (selain email), lewat Fonnte. Penerima **sama persis dengan email**: hanya karyawan yang berperan pada tugas itu — penerima langsung, antrean jabatan yang bertugas, dan untuk jabatan terikat proyek (Site Manager) hanya yang ditugaskan di proyek tersebut. Pembuat tindakan, karyawan nonaktif, tanpa nomor, atau yang mematikan WA tidak dikirimi.
+- **Hemat kuota:** tugas biasa dikumpulkan menjadi 1 **rekap pagi** per orang (default 07.00 WITA, hanya tugas yang masih terbuka); tugas prioritas HIGH/CRITICAL dikirim langsung. Opsi "langsung setiap tugas" tersedia.
+- **Jam tenang** (default 21.00–06.00 WITA), **penghitung kuota bulanan** (default 1.000), mode hemat mulai 80% kuota (hanya rekap & tugas mendesak), kuota habis → WA ditahan, email tetap terkirim. Gagal kirim dicoba ulang otomatis (maks 3×) oleh Cron.
+- Karyawan & Akses: kolom **No. WhatsApp** (0812…/+62… dinormalisasi ke 62…) dan centang "Kirim notifikasi tugas ke WhatsApp"; kartu **Notifikasi WhatsApp Tugas** (status, pemakaian kuota, riwayat, Pengaturan, Kirim Ulang, Kirim Rekap Sekarang, Kirim Pesan Uji).
+- Konfigurasi: `WA_PROVIDER=fonnte` (sudah di wrangler.jsonc) + Secret `WA_TOKEN` (token perangkat Fonnte).
+
 ## V3.4.62 — Backup Data ke Google Drive
 
 - Menu baru **Pengaturan → Backup Data** (Administrator, Direktur, Head Unit Bisnis): status backup, kapasitas database & file Cloudflare, riwayat 30 backup terakhir, tombol **Buat/Ganti kunci backup**, **Unduh backup sekarang**, dan **Pulihkan data** dari file backup (semua data atau satu proyek saja; tidak menghapus data yang dibuat setelah backup).

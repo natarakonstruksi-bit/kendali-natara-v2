@@ -33,6 +33,8 @@
   // Konfigurasi notifikasi email (non-rahasia). Rahasia diisi lewat: npx wrangler secret put EMAIL_GAS_SECRET / EMAIL_API_KEY
   "vars": {
     "EMAIL_PROVIDER": "gas",
+    // V3.4.63 — notifikasi WhatsApp via Fonnte. Token diisi sebagai Secret: WA_TOKEN
+    "WA_PROVIDER": "fonnte",
     "EMAIL_GAS_URL": "https://script.google.com/macros/s/AKfycbyu8pj7RSKlnmQ2JI8H-m3hdyNY0F2LUcqACty7ZoAV06UuXnQ4GI6V__M-3UjLscV_8A/exec",
     "EMAIL_FROM": "",
     "EMAIL_FROM_NAME": "Nara System — Natara Konstruksi",
