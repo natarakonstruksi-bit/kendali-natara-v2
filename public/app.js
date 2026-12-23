@@ -2749,7 +2749,7 @@ async function renderProjectPage(){
   const tabs=PD_TABS.filter(t=>t.show());if(!tabs.some(t=>t.key===state.pdTab))state.pdTab='ringkasan';
   const sm=employeeName(v31AssignedPm(id))||'-';
   const pct=Math.max(0,Math.min(100,num(m.progress)));
-  $('#content').innerHTML=`<div class="pd-head card"><div class="pd-head-top"><button class="btn small ghost" id="pdBack" type="button">← Semua proyek</button><div class="pd-status">${d.legacyProject?'<span class="pill gray">Proyek lama</span>':''}${statusPill(m.evaluatedStatus||d.status||'-')}${m.scheduleStatus?statusPill(m.scheduleStatus):''}</div></div>
+  $('#content').innerHTML=`<div class="pd-head card"><div class="pd-head-top"><button class="btn small ghost" id="pdBack" type="button">← Semua proyek</button><div class="pd-status">${d.legacyProject?'<span class="pill gray">Proyek lama</span>':''}${statusPill(m.evaluatedStatus||d.status||'-')}${m.scheduleStatus?statusPill(m.scheduleStatus):''}${(m.docWarnings||[]).length?`<button type="button" class="pill orange" id="pdDocWarn" style="border:0;cursor:pointer" title="${esc(m.docWarnings.join('\n'))}">⚠ Dokumen kurang: ${esc(m.docWarnings.map(w=>w.replace(/^Dokumen /,'').replace(/ belum ada$/,'')).join(', '))}</button>`:''}</div></div>
     <h2 class="pd-name">${esc(name)}</h2>
     <div class="pd-fields">${pdField('Site Manager',sm)}${pdField('Owner / Client',d.owner||d.client||d.clientName)}${pdField('Lokasi',d.location||d.lokasi)}${pdField('Mulai',d.startDate?fmtDate(d.startDate):'')}${pdField('Target selesai',(d.endDate||d.targetFinish||d.targetDate)?fmtDate(d.endDate||d.targetFinish||d.targetDate):'')}${pdField('No. Kontrak',d.contractNo||d.noKontrak)}</div>
     <div class="pd-progress"><div class="pd-progress-bar"><i style="width:${pct}%"></i></div><b>${fmtNum(pct)}%</b><span class="muted">progress aktual</span></div></div>
@@ -2757,6 +2757,7 @@ async function renderProjectPage(){
     <div id="pdBody"><div class="loading"><div class="spinner"></div>Memuat…</div></div>`;
   $('#pdBack').onclick=()=>{state.selectedProjectId='';state.cache.clear();try{$('#globalProjectFilter').value='';}catch(_){}setView('dashboard');};
   $$('[data-pd-tab]').forEach(b=>b.onclick=()=>{state.pdTab=b.dataset.pdTab;$$('[data-pd-tab]').forEach(x=>x.classList.toggle('active',x===b));pdRenderTab(proj,m);});
+  if($('#pdDocWarn'))$('#pdDocWarn').onclick=()=>{const b=document.querySelector('[data-pd-tab="dokumen"]');if(b)b.click();};
   await pdRenderTab(proj,m);
 }
 async function pdRenderTab(proj,m){
