@@ -29,7 +29,7 @@ async function verifikasiTiketSipatuo(token, secret, kodeUnit, { toleransiDetik 
 }
 // ---- SIPATUO-SSO-VERIFY:END ----
 
-const APP_VERSION = "APP-V3.4.63";
+const APP_VERSION = "APP-V3.4.64";
 const SERVICE_NAME = "Nara System";
 const SESSION_COOKIE = "kendali_session";
 const SESSION_TTL_SEC = 12 * 60 * 60;
@@ -1076,8 +1076,13 @@ function evaluateProject(projectRow, all) {
   let blockers = [];
 
   const docName = x => DOC_NAME_ID[x] || x;
-  if (coreMissing.length) { status="SETUP"; gate="Project Setup"; blockers=coreMissing.map(x=>`Dokumen ${docName(x)} belum ada`); }
-  else if (preconMissing.length) { status="PRECON"; gate="Pre-Construction"; blockers=preconMissing.map(x=>`Dokumen ${docName(x)} belum ada`); }
+  // V3.4.64 — Status mengikuti kondisi lapangan. Dokumen awal (Kontrak, RAB, DED, Time Schedule, PCM, MC-0) hanya
+  // menahan status selama pekerjaan BELUM dimulai. Setelah ada progress, dokumen yang kurang tampil sebagai peringatan
+  // (docWarnings) dan tetap wajib lengkap sebelum proyek bisa ditutup (Project Closed).
+  const started = m.progress > 0;
+  const docWarnings = [...coreMissing, ...preconMissing].map(x=>`Dokumen ${docName(x)} belum ada`);
+  if (!started && coreMissing.length) { status="SETUP"; gate="Project Setup"; blockers=coreMissing.map(x=>`Dokumen ${docName(x)} belum ada`); }
+  else if (!started && preconMissing.length) { status="PRECON"; gate="Pre-Construction"; blockers=preconMissing.map(x=>`Dokumen ${docName(x)} belum ada`); }
   // V3.4.55 — Proyek lama yang sudah dinyatakan selesai (legacyCompleted, atau status SELESAI saat ditandai) tidak kembali ke Mobilisasi/Pelaksanaan
   // hanya karena progress/QC tidak pernah diinput di Nara. Yang tetap dicek: keuangan (piutang, hutang, CCO, approval).
   else if (legacyDone) {
@@ -1096,6 +1101,10 @@ function evaluateProject(projectRow, all) {
     blockers=[...(m.receivable>0?[`Piutang tersisa ${m.receivable}`]:[]),...(m.payable>0?[`Hutang tersisa ${m.payable}`]:[]),...(m.pendingCco>0?[`${m.pendingCco} CCO belum closed`]:[]),...(m.pendingApprovals>0?[`${m.pendingApprovals} approval/payment request belum selesai`]:[]),...(m.openCloseout>0?[`${m.openCloseout} checklist close-out belum selesai`]:[]),...finMissing.map(x=>`Dokumen ${x} belum ada`)];
   }
 
+  if (started) {
+    if (status==="CLOSED" && docWarnings.length) { status="FINANCIAL_CLOSE"; gate="Financial Close-Out"; blockers=[...docWarnings]; }
+    else if (docWarnings.length) blockers=[...blockers, ...docWarnings.filter(w=>!blockers.includes(w))];
+  }
   const flow = [
     {code:"SETUP",label:"Project Setup",done:!coreMissing.length},
     {code:"PRECON",label:"Pre-Construction",done:!coreMissing.length && !preconMissing.length},
@@ -1107,7 +1116,7 @@ function evaluateProject(projectRow, all) {
     {code:"FINANCIAL_CLOSE",label:"Financial Close-Out",done:m.receivable===0 && m.payable===0 && m.pendingCco===0 && m.pendingApprovals===0 && m.openCloseout===0 && finMissing.length===0},
     {code:"CLOSED",label:"Project Closed",done:status==="CLOSED"}
   ];
-  return {status,gate,blockers,flow,metrics:m,documents:[...docs].sort()};
+  return {status,gate,blockers,docWarnings:started?docWarnings:[],flow,metrics:m,documents:[...docs].sort()};
 }
 
 async function loadControlRows(env,user=null) {
@@ -1148,7 +1157,7 @@ async function dashboardHandler(env,user=null) {
   const all = await loadControlRows(env,user);
   const projects = all.filter(r => r.collection === "projects");
   const groups = groupRowsByProject(all);
-  const rows = projects.map(p => { const g=groups.get(String(p.id))||[]; return {...computeProjectMetrics(p,g), evaluatedStatus:evaluateProject(p,g).status, progressSeries:progressSeriesFor(p.id,g,p.data)}; });
+  const rows = projects.map(p => { const g=groups.get(String(p.id))||[]; const ev=evaluateProject(p,g); return {...computeProjectMetrics(p,g), evaluatedStatus:ev.status, docWarnings:ev.docWarnings, progressSeries:progressSeriesFor(p.id,g,p.data)}; });
   const sum = key => rows.reduce((s,r)=>s+num(r[key]),0);
   const financeVisible = canSeeFinanceModule(user);
   const totals = {
