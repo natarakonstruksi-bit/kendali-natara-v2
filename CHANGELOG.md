@@ -1,3 +1,8 @@
+## V3.4.64 — Status proyek mengikuti kondisi lapangan
+
+- Dokumen awal (Kontrak, RAB Baseline, DED, Time Schedule, PCM, MC-0) hanya menahan status selama pekerjaan **belum dimulai**. Begitu ada progress, status mengikuti lapangan (Pelaksanaan / PHO / dst.) — tidak lagi tertahan di "Persiapan" walau progress sudah 100%.
+- Dokumen yang kurang tampil sebagai peringatan **⚠ Dokumen kurang: …** di kepala halaman proyek (klik → tab Dokumen) dan di daftar "yang masih menghambat"; proyek tetap tidak bisa berstatus **Selesai/Closed** sebelum dokumennya lengkap.
+
 ## V3.4.63 — Notifikasi tugas lewat WhatsApp
 
 - Tugas di Tugas Saya kini juga dikirim ke **WhatsApp** penerimanya (selain email), lewat Fonnte. Penerima **sama persis dengan email**: hanya karyawan yang berperan pada tugas itu — penerima langsung, antrean jabatan yang bertugas, dan untuk jabatan terikat proyek (Site Manager) hanya yang ditugaskan di proyek tersebut. Pembuat tindakan, karyawan nonaktif, tanpa nomor, atau yang mematikan WA tidak dikirimi.
