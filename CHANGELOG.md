@@ -1,3 +1,10 @@
+## V3.4.66 — Sinkron spreadsheet: hemat kuota, peta ID proyek, termin client
+
+- `/api/sync/ping`: Apps Script cukup 1 permintaan ringan bila tidak ada perubahan di sheet maupun KENDALI (hemat jatah eksekusi harian Google). Jadwal sinkron menjadi tiap 10 menit.
+- Sheet **PETA KENDALI** kini menyimpan **ID KENDALI** per proyek, jadi pasangan tidak putus walau nama diganti. Pilihan **➕ Buat di KENDALI** membuat proyek baru dari baris DATA PROYEK (`POST /api/sync/projects`). Proyek KENDALI yang belum ada di spreadsheet ditampilkan.
+- Sheet **TERMIN CLIENT** ⇄ Termin Pemasukan Client (`/api/sync/terms`): skema termin dua arah (% atau nominal), status/invoice/tanggal tagih dari KENDALI, dan **uang masuk** dicatat dari sheet bila tanggal + nominal + link bukti transfer diisi → termin PAID + Cash In. Termin yang sudah ditagih/lunas tidak diubah skemanya dari sheet.
+- Kartu sinkron: status "Aktif" bila ada laporan < 60 menit; termin yang dicatat dari spreadsheet ditandai beserta link buktinya.
+
 ## V3.4.65 — Sinkron dua arah dengan Google Spreadsheet
 
 - Endpoint baru `/api/sync/*` dengan **kunci sinkron** terpisah dari kunci backup (yang disimpan hanya hash SHA-256).
