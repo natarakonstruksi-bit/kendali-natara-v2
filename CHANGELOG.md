@@ -1,3 +1,12 @@
+## V3.4.65 — Sinkron dua arah dengan Google Spreadsheet
+
+- Endpoint baru `/api/sync/*` dengan **kunci sinkron** terpisah dari kunci backup (yang disimpan hanya hash SHA-256).
+- **PROGRESS MINGGUAN ↔ laporan progress mingguan**: bobot per minggu di sheet dikonversi ke laporan kumulatif. Laporan terakhir tiap minggu = kumulatif minggu itu; minggu berisi bobot tanpa laporan dibuat laporan baru (status REVIEWED, sumber SPREADSHEET). Laporan yang diubah di website setelah sheet terakhir menarik data tidak ditimpa.
+- **SPK VENDOR ↔ SPK vendor/subkon (po)**: proyek, vendor, pekerjaan, no/link SPK, tanggal, nilai, retensi, nominal termin, dan centang lunas. SPK lama dicocokkan dengan proyek + vendor + nilai sehingga tidak dobel. Pembayaran yang lunas di KENDALI ikut menandai termin di sheet.
+- SPK dari spreadsheet: status otomatis ORDERED/PAID dan Hutang otomatis memakai jumlah yang sudah dicentang lunas.
+- Tabel SPK Vendor & Subkon menghitung termin yang dicentang lunas di spreadsheet, plus tautan file SPK di Drive.
+- Kartu **Sinkron dengan Google Spreadsheet** di menu Backup Data: buat/ganti kunci, status, dan riwayat sinkron.
+
 ## V3.4.64 — Status proyek mengikuti kondisi lapangan
 
 - Dokumen awal (Kontrak, RAB Baseline, DED, Time Schedule, PCM, MC-0) hanya menahan status selama pekerjaan **belum dimulai**. Begitu ada progress, status mengikuti lapangan (Pelaksanaan / PHO / dst.) — tidak lagi tertahan di "Persiapan" walau progress sudah 100%.
