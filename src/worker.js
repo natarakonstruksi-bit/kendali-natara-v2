@@ -29,7 +29,7 @@ async function verifikasiTiketSipatuo(token, secret, kodeUnit, { toleransiDetik 
 }
 // ---- SIPATUO-SSO-VERIFY:END ----
 
-const APP_VERSION = "APP-V3.4.65";
+const APP_VERSION = "APP-V3.4.66";
 const SERVICE_NAME = "Nara System";
 const SESSION_COOKIE = "kendali_session";
 const SESSION_TTL_SEC = 12 * 60 * 60;
@@ -5051,6 +5051,59 @@ async function syncSpkPush(env,rows){
   const n=res.filter(x=>x.ok).length;if(n)await audit(env,SYNC_USER,"SYNC_SPK","po","",'',{rows:n,created:res.filter(x=>x.created).length});
   return res;
 }
+// V3.4.66 — cek cepat: adakah perubahan di KENDALI sejak 'since' (agar Apps Script hemat kuota).
+async function syncPing(env,since){
+  const r=await env.DB.prepare(`SELECT MAX(updated_at) AS t FROM app_records WHERE collection IN ('projects','weekly_progress','po','partner_payments','project_terms','cash_in')`).first();
+  const latest=String(r?.t||"");return {latest,changed:!since||latest>since};
+}
+// V3.4.66 — proyek baru dari spreadsheet (dipilih "➕ Buat di KENDALI" di PETA KENDALI).
+async function syncProjectCreate(env,b){
+  const name=String(b.name||"").trim();if(!name)return {ok:false,message:"Nama proyek kosong."};
+  const all=await rowsWhere(env,"projects");const n=syncNorm(name);
+  const ada=all.find(p=>syncNorm(p.data.name)===n);if(ada)return {ok:true,id:ada.id,existed:true};
+  const id=`PRJ-SH-${crypto.randomUUID().slice(0,8)}`;
+  const d={name,client:String(b.client||""),location:String(b.location||""),contractNo:String(b.contractNo||""),startDate:syncDay(b.startDate),endDate:syncDay(b.endDate),contractValue:Math.round(num(b.contractValue))||0,budget:Math.round(num(b.budget))||0,status:"SETUP",source:"SPREADSHEET"};
+  const rec=await upsertRecord(env,"projects",id,d,SYNC_USER);await afterRecordUpsert(env,"projects",rec,SYNC_USER);
+  await audit(env,SYNC_USER,"SYNC_PROJECT_CREATE","projects",id,id,{name});
+  return {ok:true,id,created:true};
+}
+// V3.4.66 — TERMIN CLIENT (project_terms) ⇄ spreadsheet.
+function syncTermOut(t){const d=t.data||{};return {id:t.id,projectId:String(d.projectId||""),source:String(d.source||"KONTRAK"),termNo:Number(d.termNo||1),label:String(d.label||""),percent:num(d.percent),grossAmount:Math.round(num(d.grossAmount)),progressRequired:num(d.progressRequired),retentionPct:num(d.retentionPct),dueDate:syncDay(d.dueDate),netAmount:Math.round(num(d.netAmount)),status:String(d.status||"PLANNED").toUpperCase(),invoiceNo:String(d.invoiceNo||""),billedAt:syncDay(d.billedAt),receivedAt:syncDay(d.receivedAt),receivedAmount:Math.round(num(d.receivedAmount)),proofUrl:String(d.proofUrl||""),notes:String(d.sheetNotes||""),updatedAt:t.updated_at||""};}
+async function syncTermsPull(env,since){
+  const q=await env.DB.prepare(`SELECT id,data_json,updated_at FROM app_records WHERE collection='project_terms'${since?" AND updated_at>?":""}`).bind(...(since?[since]:[])).all();
+  return (q.results||[]).map(r=>syncTermOut({id:r.id,data:safeJsonParse(r.data_json,{}),updated_at:r.updated_at}));
+}
+async function syncTermsPush(env,rows){
+  const res=[];
+  for(const r of rows.slice(0,200)){
+    try{
+      const projectId=String(r.projectId||"");if(!projectId){res.push({sheetRow:r.sheetRow,ok:false,message:"Proyek kosong."});continue;}
+      let rec=r.kendaliId?await getRecord(env,"project_terms",String(r.kendaliId)):null;
+      if(r.kendaliId&&!rec){res.push({sheetRow:r.sheetRow,ok:false,gone:true,message:`Termin ${r.kendaliId} sudah tidak ada di KENDALI.`});continue;}
+      if(!rec){const ada=await rowsWhere(env,"project_terms","json_extract(data_json,'$.projectId')=? AND json_extract(data_json,'$.termNo')=? AND COALESCE(json_extract(data_json,'$.source'),'KONTRAK')='KONTRAK'",[projectId,Math.round(num(r.termNo)||1)]);if(ada.length===1&&!res.some(x=>x.kendaliId===ada[0].id))rec=await getRecord(env,"project_terms",ada[0].id);}
+      const id=rec?.id||`TRM-SH-${crypto.randomUUID().slice(0,8)}`;let d={...(rec?.data||{})};const st=String(d.status||"PLANNED").toUpperCase();const notes=[];
+      if(["PLANNED","RETURNED"].includes(st)){
+        const nd={...d,projectId,source:d.source==="ADENDUM"?"ADENDUM":"KONTRAK",termNo:r.termNo,label:r.label||d.label,percent:r.percent,grossAmount:r.grossAmount,progressRequired:r.progressRequired,retentionPct:r.retentionPct,dueDate:r.dueDate,status:st};
+        if(num(r.percent)&&num(r.grossAmount)&&rec&&num(r.grossAmount)===num(d.grossAmount)&&num(r.percent)!==num(d.percent))nd.grossAmount=0; // % diubah → nominal dihitung ulang
+        if(num(r.percent)&&!num(r.grossAmount))nd.grossAmount=0;
+        Object.assign(nd,await normalizeProjectTerm(env,nd));if(!num(nd.percent)&&num(nd.contractValue))nd.percent=Math.round(nd.grossAmount/nd.contractValue*1e6)/1e4;d=nd;
+      }else if(rec&&(num(r.grossAmount)!==num(d.grossAmount)||num(r.percent)!==num(d.percent)))notes.push("Termin sudah ditagih — skema tidak diubah (ubah lewat KENDALI bila perlu).");
+      d.sheetNotes=String(r.notes||"");
+      // Uang masuk dicatat dari spreadsheet: wajib tanggal, nominal, dan link bukti transfer.
+      const amt=Math.round(num(r.receivedAmount)),tgl=syncDay(r.receivedAt),bukti=String(r.proofUrl||"").trim();
+      if(String(d.status).toUpperCase()!=="PAID"&&amt>0&&tgl){
+        if(!/^https?:\/\//i.test(bukti))notes.push("Uang masuk belum dicatat: isi link bukti transfer.");
+        else{const cashId=`TERM-${id}`;
+          await upsertRecord(env,"cash_in",cashId,{projectId,date:tgl,amount:amt,status:"RECEIVED",source:"Termin",termId:id,description:`${d.label} (${d.percent||0}%)`,reference:String(r.reference||""),proofUrl:bukti,inputVia:"SPREADSHEET"},SYNC_USER);
+          Object.assign(d,{status:"PAID",receivedAmount:amt,receivedAt:tgl,proofUrl:bukti,cashInId:cashId,receivedVia:"SPREADSHEET",shortfall:Math.max(0,num(d.netAmount)-amt)});}
+      }
+      const out=await upsertRecord(env,"project_terms",id,d,SYNC_USER);await syncWorkflowTask(env,"project_terms",id,d,SYNC_USER);
+      res.push({sheetRow:r.sheetRow,ok:true,kendaliId:id,created:!rec,row:syncTermOut({id,data:out.data,updated_at:out.updated_at}),message:notes.join(" ")});
+    }catch(e){res.push({sheetRow:r.sheetRow,ok:false,message:String(e.message||e).slice(0,200)});}
+  }
+  const n=res.filter(x=>x.ok).length;if(n)await audit(env,SYNC_USER,"SYNC_TERMS","project_terms","","",{rows:n});
+  return res;
+}
 async function syncRouter(request,env,url){
   const path=url.pathname;const viaKey=await syncKeyOk(request,env);
   try{
@@ -5059,6 +5112,10 @@ async function syncRouter(request,env,url){
         const rows=await rowsWhere(env,"projects");
         return json({ok:true,now:new Date().toISOString(),projects:rows.map(p=>({id:p.id,name:String(p.data.name||p.data.projectName||p.data.namaProyek||p.data.title||""),code:String(p.data.code||p.data.projectCode||""),startDate:syncDay(p.data.startDate),status:p.data.status||""}))});
       }
+      if(path==="/api/sync/ping"&&request.method==="GET")return json({ok:true,now:new Date().toISOString(),...await syncPing(env,String(url.searchParams.get("since")||""))});
+      if(path==="/api/sync/projects"&&request.method==="POST"){const r=await syncProjectCreate(env,await parseJson(request)||{});return json(r,r.ok?200:400);}
+      if(path==="/api/sync/terms"&&request.method==="GET"){const now=new Date().toISOString();return json({ok:true,now,rows:await syncTermsPull(env,String(url.searchParams.get("since")||""))});}
+      if(path==="/api/sync/terms"&&request.method==="POST"){const b=await parseJson(request)||{};return json({ok:true,results:await syncTermsPush(env,Array.isArray(b.rows)?b.rows:[])});}
       if(path==="/api/sync/progress"&&request.method==="GET"){
         const since=String(url.searchParams.get("since")||"");const now=new Date().toISOString();
         const q=await env.DB.prepare(`SELECT DISTINCT json_extract(data_json,'$.projectId') AS pid FROM app_records WHERE collection='weekly_progress'${since?" AND updated_at>?":""}`).bind(...(since?[since]:[])).all();
