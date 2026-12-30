@@ -29,7 +29,7 @@ async function verifikasiTiketSipatuo(token, secret, kodeUnit, { toleransiDetik 
 }
 // ---- SIPATUO-SSO-VERIFY:END ----
 
-const APP_VERSION = "APP-V3.4.64";
+const APP_VERSION = "APP-V3.4.65";
 const SERVICE_NAME = "Nara System";
 const SESSION_COOKIE = "kendali_session";
 const SESSION_TTL_SEC = 12 * 60 * 60;
@@ -4501,6 +4501,7 @@ async function handleRequest(request, env) {
 
     if (request.method === "OPTIONS") return new Response(null,{status:204});
     if (path.startsWith("/api/backup/")) return backupRouter(request,env,url);
+    if (path.startsWith("/api/sync/")) return syncRouter(request,env,url);
     if (path === "/app-build.json") return json({ok:true,appVersion:APP_VERSION,service:SERVICE_NAME,architecture:"worker+d1+r2+assets",workflow:"v3.4.46-permintaan-gambar-daarp"});
     if (path === "/api/health") return diagnostics(env);
     if ((path === "/info" || path === "/public" || path === "/informasi") && request.method === "GET") return servePublicPortal(request,env);
@@ -4941,6 +4942,149 @@ async function asBuiltActionHandler(request,env,user,id){
     d.status="REVISION REQUIRED"; d.returnReason=String(body.notes||"Perlu revisi As-Built"); d.returnedAt=new Date().toISOString(); d.returnedByUserId=user.id;
   } else return json({ok:false,message:"Action As-Built tidak dikenal."},400);
   const out=await upsertRecord(env,"as_built_progress",id,d,user); await syncWorkflowTask(env,"as_built_progress",id,d,user); await audit(env,user,"AS_BUILT_ACTION","as_built_progress",id,d.projectId||"",{action,from:old,to:d.status}); return json({ok:true,row:out});
+}
+
+/* ------------------------------------------------------------------------- */
+/* NARA SYSTEM V3.4.65 — Sinkron dua arah dengan Google Spreadsheet          */
+/* Apps Script di spreadsheet memakai "kunci sinkron" (dibuat Admin di menu  */
+/* Backup Data). Yang disimpan hanya hash SHA-256 kuncinya.                  */
+/* Cakupan: PROGRESS MINGGUAN (weekly_progress) & SPK VENDOR (po).           */
+/* ------------------------------------------------------------------------- */
+const SYNC_USER={id:"SYNC-SHEET",name:"Sinkron Spreadsheet",username:"sinkron-spreadsheet",role:"administrator"};
+async function syncKeyOk(request,env){
+  const h=request.headers.get("authorization")||"";const m=h.match(/^Bearer\s+(.{20,200})$/i);if(!m)return false;
+  const meta=await backupMetaGet(env,"sync_key");if(!meta?.hash)return false;
+  return (await sha256Hex(m[1].trim()))===meta.hash;
+}
+function syncDay(s){const t=String(s||"").slice(0,10);return /^\d{4}-\d{2}-\d{2}$/.test(t)?t:"";}
+function syncWeek(start,date){const a=Date.parse(start+"T00:00:00Z"),b=Date.parse(date+"T00:00:00Z");if(!isFinite(a)||!isFinite(b))return 0;return Math.min(78,Math.max(1,Math.floor((b-a)/864e5/7)+1));}
+function syncAddDays(start,n){const d=new Date(Date.parse(start+"T00:00:00Z")+n*864e5);return d.toISOString().slice(0,10);}
+function syncR2(v){return Math.round(Number(v||0)*100)/100;}
+async function syncProgressRows(env,projectId){
+  const q=await env.DB.prepare(`SELECT id,data_json,updated_at FROM app_records WHERE collection='weekly_progress' AND json_extract(data_json,'$.projectId')=?`).bind(String(projectId)).all();
+  return (q.results||[]).map(r=>({id:r.id,data:safeJsonParse(r.data_json,{}),updated_at:r.updated_at})).filter(r=>syncDay(r.data.date)&&!["DELETED","CANCELLED"].includes(String(r.data.status||"").toUpperCase()));
+}
+function syncProgressOut(projectId,rows){
+  const recs=rows.map(r=>({id:r.id,date:syncDay(r.data.date),progress:syncR2(pickNum(r.data,["progress","progressPercent","actualProgress","percent"])),status:r.data.status||"",updatedAt:r.updated_at||""})).sort((a,b)=>a.date.localeCompare(b.date)||a.updatedAt.localeCompare(b.updatedAt));
+  return {projectId,version:recs.reduce((m,r)=>r.updatedAt>m?r.updatedAt:m,""),records:recs};
+}
+// Baris spreadsheet (bobot per minggu) → laporan mingguan KENDALI.
+// Aturan: laporan TERAKHIR di setiap minggu = kumulatif minggu itu; laporan lain di minggu yang sama dijepit di antara kumulatif minggu sebelumnya dan minggu itu.
+// Minggu berisi bobot tanpa laporan → dibuat laporan baru (tanggal = hari terakhir minggu itu, status REVIEWED, sumber SPREADSHEET).
+// Laporan yang diubah di KENDALI setelah baseVersion tidak disentuh (perubahan website yang lebih baru menang).
+async function syncProgressPush(env,b){
+  const projectId=String(b.projectId||"");const start=syncDay(b.start);
+  if(!projectId||!start)return {ok:false,message:"projectId & tanggal mulai wajib."};
+  const proj=await getRecord(env,"projects",projectId);if(!proj)return {ok:false,message:`Proyek ${projectId} tidak ada di KENDALI.`};
+  const inc=(Array.isArray(b.inc)?b.inc:[]).slice(0,78).map(v=>v===null||v===""||v===undefined?null:Number(v));
+  const cum=[0];for(let k=1;k<=78;k++)cum[k]=syncR2(cum[k-1]+(Number.isFinite(inc[k-1])?inc[k-1]:0));
+  const base=String(b.baseVersion||"");const rows=await syncProgressRows(env,projectId);
+  const byWeek=new Map();for(const r of rows){const w=syncWeek(start,syncDay(r.data.date));if(!byWeek.has(w))byWeek.set(w,[]);byWeek.get(w).push(r);}
+  let created=0,updated=0,skipped=0;
+  for(let k=1;k<=78;k++){
+    const recs=(byWeek.get(k)||[]).sort((a,b)=>syncDay(a.data.date).localeCompare(syncDay(b.data.date))||String(a.updated_at).localeCompare(String(b.updated_at)));
+    const target=cum[k],lo=cum[k-1];const v=inc[k-1];
+    if(recs.length){
+      recs.forEach((r,i)=>{r._t=i===recs.length-1?target:Math.min(target,Math.max(lo,syncR2(pickNum(r.data,["progress"]))));});
+      for(const r of recs){
+        const cur=syncR2(pickNum(r.data,["progress","progressPercent","actualProgress","percent"]));
+        if(Math.abs(cur-r._t)<0.005)continue;
+        if(base&&String(r.updated_at||"")>base){skipped++;continue;}
+        await upsertRecord(env,"weekly_progress",r.id,{...r.data,progress:r._t,syncedFromSheetAt:new Date().toISOString()},SYNC_USER);updated++;
+      }
+    }else if(Number.isFinite(v)&&Math.abs(v)>=0.005){
+      const id=`WP-SH-${projectId}-M${k}`.replace(/[^A-Za-z0-9_-]/g,"-");
+      await upsertRecord(env,"weekly_progress",id,{projectId,date:syncAddDays(start,k*7-1),progress:target,planProgress:null,summary:`Diinput dari spreadsheet (minggu ke-${k})`,status:"REVIEWED",source:"SPREADSHEET",sheetWeek:k,syncedFromSheetAt:new Date().toISOString()},SYNC_USER);created++;
+    }
+  }
+  if(created||updated)await audit(env,SYNC_USER,"SYNC_PROGRESS","weekly_progress",projectId,projectId,{created,updated,skipped});
+  return {ok:true,created,updated,skipped,...syncProgressOut(projectId,await syncProgressRows(env,projectId))};
+}
+function syncNorm(s){return String(s||"").toLowerCase().replace(/^(cv|pt)\.?\s+/,"").replace(/[^a-z0-9]/g,"");}
+async function syncSpkOut(env,po,paysByPo){
+  const d=po.data||{};const value=num(d.contractValue||d.amount);const terms=Array.isArray(d.terms)?d.terms:[];
+  const paid=new Map();for(const s of (Array.isArray(d.sheetPaid)?d.sheetPaid:[]))paid.set(Number(s.no),{date:syncDay(s.date),from:"SHEET"});
+  let retPaid=Boolean(d.sheetRetentionPaid);
+  for(const p of (paysByPo.get(po.id)||[])){const pd=p.data;if(String(pd.status).toUpperCase()!=="PAID")continue;if(pd.isRetentionRelease){retPaid=true;continue;}const n=Number(pd.termNo);if(n)paid.set(n,{date:syncDay(pd.paidAt||pd.paidDate||pd.updatedAt),from:"KENDALI"});}
+  return {id:po.id,projectId:String(d.projectId||""),number:String(d.number||""),url:String(d.spkUrl||""),date:syncDay(d.date),vendor:String(d.partnerName||d.vendor||""),description:String(d.description||""),contractValue:value,
+    retentionPct:Number(d.retentionPct??0),terms:terms.map((t,i)=>({no:Number(t.no||i+1),amount:Math.round(num(t.amount)||value*num(t.percent)/100)})),
+    paid:[...paid.entries()].map(([no,x])=>({no,date:x.date,from:x.from})),retentionPaid:retPaid,notes:String(d.sheetNotes||""),source:String(d.source||""),updatedAt:po.updated_at||""};
+}
+async function syncSpkPull(env,since){
+  const q=await env.DB.prepare(`SELECT id,data_json,updated_at FROM app_records WHERE collection='po'`).all();
+  const pos=(q.results||[]).map(r=>({id:r.id,data:safeJsonParse(r.data_json,{}),updated_at:r.updated_at})).filter(p=>num(p.data.contractValue||p.data.amount)>0&&p.data.projectId);
+  const pq=await env.DB.prepare(`SELECT id,data_json,updated_at FROM app_records WHERE collection='partner_payments'`).all();
+  const paysByPo=new Map();const touched=new Set();
+  for(const r of (pq.results||[])){const d=safeJsonParse(r.data_json,{});const c=String(d.contractId||"");if(!c)continue;if(!paysByPo.has(c))paysByPo.set(c,[]);paysByPo.get(c).push({id:r.id,data:d});if(!since||String(r.updated_at||"")>since)touched.add(c);}
+  const out=[];for(const p of pos){if(!since||String(p.updated_at||"")>since||touched.has(p.id))out.push(await syncSpkOut(env,p,paysByPo));}
+  return out;
+}
+async function syncSpkPush(env,rows){
+  const res=[];const all=await rowsWhere(env,"po");
+  const pq=await env.DB.prepare(`SELECT id,data_json FROM app_records WHERE collection='partner_payments'`).all();
+  const kendaliPaid=new Map();for(const r of (pq.results||[])){const d=safeJsonParse(r.data_json,{});if(String(d.status).toUpperCase()==="PAID"&&!d.isRetentionRelease&&d.contractId){const c=String(d.contractId);if(!kendaliPaid.has(c))kendaliPaid.set(c,new Set());kendaliPaid.get(c).add(Number(d.termNo));}}
+  for(const r of rows.slice(0,200)){
+    try{
+      const projectId=String(r.projectId||"");const value=Math.round(num(r.contractValue));
+      if(!projectId||!value){res.push({sheetRow:r.sheetRow,ok:false,message:"Proyek / nilai SPK kosong."});continue;}
+      let rec=r.kendaliId?all.find(p=>p.id===String(r.kendaliId)):null;
+      if(!rec&&!r.kendaliId){const nv=syncNorm(r.vendor);rec=all.find(p=>String(p.data.projectId)===projectId&&Math.abs(num(p.data.contractValue||p.data.amount)-value)<=1000&&(!nv||syncNorm(p.data.partnerName||p.data.vendor).slice(0,4)===nv.slice(0,4))&&!res.some(x=>x.kendaliId===p.id));}
+      if(!rec&&r.kendaliId){res.push({sheetRow:r.sheetRow,ok:false,message:`SPK ${r.kendaliId} sudah tidak ada di KENDALI.`,gone:true});continue;}
+      const id=rec?.id||`SPK-SH-${crypto.randomUUID().slice(0,8)}`;const old=rec?.data||{};
+      const amounts=(Array.isArray(r.terms)?r.terms:[]).map(Number).map(x=>Number.isFinite(x)?Math.round(x):0);while(amounts.length&&!amounts[amounts.length-1])amounts.pop();
+      const oldTerms=Array.isArray(old.terms)?old.terms:[];
+      const terms=amounts.map((a,i)=>({...(oldTerms[i]||{}),no:i+1,label:oldTerms[i]?.label||(i===0?"Termin 1 / DP":`Termin ${i+1}`),amount:a,percent:Math.round(a/value*1e6)/1e4,condition:oldTerms[i]?.condition||""}));
+      const sheetPaid=(Array.isArray(r.paid)?r.paid:[]).filter(x=>x&&x.no).map(x=>({no:Number(x.no),date:syncDay(x.date)}));
+      const d={...old,projectId,number:String(r.number||old.number||"").slice(0,200),spkUrl:String(r.url||old.spkUrl||""),date:syncDay(r.date)||old.date||"",vendor:String(r.vendor||old.vendor||""),partnerName:old.partnerId?old.partnerName:String(r.vendor||old.partnerName||""),
+        description:String(r.description??old.description??""),contractValue:value,amount:value,retentionPct:Math.round(num(r.retentionPct)*1e4)/1e4,terms,sheetPaid,sheetRetentionPaid:Boolean(r.retentionPaid),sheetNotes:String(r.notes||""),syncedFromSheetAt:new Date().toISOString()};
+      if(!rec){d.source="SPREADSHEET";d.partnerType=d.partnerType||"VENDOR";}
+      if(d.source==="SPREADSHEET"){
+        const kp=kendaliPaid.get(id)||new Set();const paidNos=new Set([...sheetPaid.map(x=>x.no),...kp]);
+        const paidAmt=terms.filter(t=>paidNos.has(t.no)).reduce((s,t)=>s+t.amount,0)+(d.sheetRetentionPaid?Math.round(value*d.retentionPct/100):0);
+        d.paidAmount=paidAmt;d.status=terms.length&&terms.every(t=>paidNos.has(t.no))&&(!d.retentionPct||d.sheetRetentionPaid)?"PAID":"ORDERED";
+      }
+      const out=await upsertRecord(env,"po",id,d,SYNC_USER);await afterRecordUpsert(env,"po",out,SYNC_USER);
+      all.push({id,data:out.data});if(rec)rec.data=out.data;
+      res.push({sheetRow:r.sheetRow,ok:true,kendaliId:id,created:!rec});
+    }catch(e){res.push({sheetRow:r.sheetRow,ok:false,message:String(e.message||e).slice(0,200)});}
+  }
+  const n=res.filter(x=>x.ok).length;if(n)await audit(env,SYNC_USER,"SYNC_SPK","po","",'',{rows:n,created:res.filter(x=>x.created).length});
+  return res;
+}
+async function syncRouter(request,env,url){
+  const path=url.pathname;const viaKey=await syncKeyOk(request,env);
+  try{
+    if(viaKey){
+      if(path==="/api/sync/projects"&&request.method==="GET"){
+        const rows=await rowsWhere(env,"projects");
+        return json({ok:true,now:new Date().toISOString(),projects:rows.map(p=>({id:p.id,name:String(p.data.name||p.data.projectName||p.data.namaProyek||p.data.title||""),code:String(p.data.code||p.data.projectCode||""),startDate:syncDay(p.data.startDate),status:p.data.status||""}))});
+      }
+      if(path==="/api/sync/progress"&&request.method==="GET"){
+        const since=String(url.searchParams.get("since")||"");const now=new Date().toISOString();
+        const q=await env.DB.prepare(`SELECT DISTINCT json_extract(data_json,'$.projectId') AS pid FROM app_records WHERE collection='weekly_progress'${since?" AND updated_at>?":""}`).bind(...(since?[since]:[])).all();
+        const out=[];for(const r of (q.results||[])){if(!r.pid)continue;out.push(syncProgressOut(String(r.pid),await syncProgressRows(env,String(r.pid))));}
+        return json({ok:true,now,projects:out});
+      }
+      if(path==="/api/sync/progress"&&request.method==="POST"){const r=await syncProgressPush(env,await parseJson(request)||{});return json(r,r.ok?200:400);}
+      if(path==="/api/sync/spk"&&request.method==="GET"){const now=new Date().toISOString();return json({ok:true,now,rows:await syncSpkPull(env,String(url.searchParams.get("since")||""))});}
+      if(path==="/api/sync/spk"&&request.method==="POST"){const b=await parseJson(request)||{};return json({ok:true,results:await syncSpkPush(env,Array.isArray(b.rows)?b.rows:[])});}
+      if(path==="/api/sync/laporan"&&request.method==="POST"){
+        const b=await parseJson(request)||{};const rec={ok:b.ok!==false,at:new Date().toISOString(),pushed:Number(b.pushed||0),pulled:Number(b.pulled||0),errors:(Array.isArray(b.errors)?b.errors:[]).slice(0,20).map(x=>String(x).slice(0,300)),seconds:Number(b.seconds||0)};
+        await backupMetaSet(env,"sync_last",rec);if(rec.pushed||rec.pulled||!rec.ok){const h=(await backupMetaGet(env,"sync_history"))||[];h.unshift(rec);await backupMetaSet(env,"sync_history",h.slice(0,50));}
+        return json({ok:true});
+      }
+      return json({ok:false,message:"Tidak diizinkan."},403);
+    }
+    const auth=await authenticate(request,env);if(!auth.ok)return authFailure(auth);
+    if(!isTopRole(auth.user))return json({ok:false,message:"Sinkron spreadsheet hanya untuk Administrator/Direktur/Head Unit Bisnis."},403);
+    if(path==="/api/sync/status"&&request.method==="GET"){const k=await backupMetaGet(env,"sync_key");return json({ok:true,hasKey:Boolean(k?.hash),keyCreatedAt:k?.createdAt||null,keyCreatedBy:k?.createdBy||"",last:await backupMetaGet(env,"sync_last"),history:((await backupMetaGet(env,"sync_history"))||[]).slice(0,20)});}
+    if(path==="/api/sync/key"&&request.method==="POST"){
+      const raw=new Uint8Array(32);crypto.getRandomValues(raw);const key="nks_"+[...raw].map(x=>x.toString(16).padStart(2,"0")).join("");
+      await backupMetaSet(env,"sync_key",{hash:await sha256Hex(key),createdAt:new Date().toISOString(),createdBy:auth.user.fullName||auth.user.name||auth.user.username||auth.user.id});
+      await audit(env,auth.user,"SYNC_KEY_CREATE","sync","key","",{});return json({ok:true,key});
+    }
+    return json({ok:false,message:"Endpoint sinkron tidak dikenal."},404);
+  }catch(e){return json({ok:false,message:String(e.message||e)},500);}
 }
 
 /* ========================================================================== */
